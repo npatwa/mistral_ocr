@@ -1,0 +1,120 @@
+import os
+import re
+from contextlib import asynccontextmanager
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from mistralai import AssistantMessage, Mistral, SystemMessage, UserMessage
+from mistralai.models import SDKError
+
+from .csv_convert import transcription_to_csv
+from .models import is_supported_file
+from .transcribe import transcribe_document
+
+load_dotenv()
+
+port = int(os.environ.get("PORT", "3000"))
+api_key = os.environ.get("MISTRAL_API_KEY")
+if not api_key:
+    raise SystemExit(
+        "MISTRAL_API_KEY is not set. Copy .env.example to .env and add your key "
+        "from https://console.mistral.ai"
+    )
+
+client = Mistral(api_key=api_key)
+transcriptions: dict[str, object] = {}
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.post("/api/chat")
+async def chat(request: Request):
+    body = await request.json()
+    raw_messages = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(raw_messages, list) or not raw_messages:
+        raise HTTPException(
+            status_code=400, detail="Body must include a non-empty 'messages' array."
+        )
+
+    role_classes = {"user": UserMessage, "assistant": AssistantMessage}
+    messages = []
+    for message in raw_messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        content = message.get("content")
+        if role in role_classes and isinstance(content, str):
+            messages.append(role_classes[role](content=content))
+
+    if not messages:
+        raise HTTPException(status_code=400, detail="No valid messages provided.")
+
+    try:
+        response = client.chat.complete(
+            model="mistral-small-latest",
+            messages=[
+                SystemMessage(content="You are a helpful assistant. Answer concisely."),
+                *messages,
+            ],
+        )
+    except SDKError:
+        raise HTTPException(status_code=502, detail="Mistral API request failed.")
+
+    reply = response.choices[0].message.content if response.choices else None
+    return {"reply": reply or "Sorry, the model returned an empty response."}
+
+
+@app.post("/api/transcribe")
+async def transcribe(file: UploadFile = File(...)):
+    if not file.filename or not is_supported_file(file.filename):
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type. Use PDF, PNG, JPEG, WebP or GIF.",
+        )
+
+    content = await file.read()
+    try:
+        transcription = transcribe_document(client, file.filename, content)
+    except SDKError:
+        raise HTTPException(status_code=502, detail="Document transcription failed.")
+    transcriptions[transcription.id] = transcription
+    return transcription
+
+
+@app.get("/api/transcriptions/{transcription_id}/download")
+def download(transcription_id: str):
+    transcription = transcriptions.get(transcription_id)
+    if transcription is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Transcription not found. Upload the document again.",
+        )
+
+    base_name = re.sub(r"[^A-Za-z0-9_-]+", "_", transcription.file_name.rsplit(".", 1)[0])
+    csv_content = transcription_to_csv(transcription)
+    return Response(
+        content=csv_content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{base_name or "transcription"}.csv"'},
+    )
+
+
+app.mount("/", StaticFiles(directory="public", html=True), name="static")
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=port)
+
+
+if __name__ == "__main__":
+    main()
