@@ -15,11 +15,22 @@ The `MISTRAL_API_KEY` is only ever read on the server (`app/main.py`); the brows
 
 ## Setup
 
+**macOS / Linux**
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env   # then edit .env and set MISTRAL_API_KEY
+```
+
+**Windows (PowerShell)**
+
+```powershell
+py -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env   # then edit .env and set MISTRAL_API_KEY
 ```
 
 ## Run locally
