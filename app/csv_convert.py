@@ -4,6 +4,29 @@ import re
 
 from .models import Transcription
 
+STORE_UOM_RULES = {
+    "kw_dc1_sanad": "pieces",
+}
+
+
+def _matching_uom(transcription: Transcription) -> str | None:
+    text = "\n".join(page.markdown for page in transcription.pages).lower()
+    for marker, uom in STORE_UOM_RULES.items():
+        if marker in text:
+            return uom
+    return None
+
+
+def _apply_store_uom_rule(rows: list[dict[str, str]], uom: str | None) -> None:
+    if not uom or not rows:
+        return
+    existing = next(
+        (key for key in rows[0] if key.lower() == "uom"),
+        None,
+    )
+    for row in rows:
+        row[existing or "UOM"] = uom
+
 
 def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
     table_lines = [
@@ -47,22 +70,24 @@ def transcription_to_csv(transcription: Transcription) -> str:
             for page in transcription.pages
         ]
 
-        if not rows:
-            annotation = transcription.annotation
-            rows = [
-                {"field": "document_type", "value": annotation.document_type if annotation else "", "unit": ""},
-                {"field": "language", "value": annotation.language if annotation else "", "unit": ""},
-                {"field": "title", "value": annotation.title if annotation else "", "unit": ""},
-                {"field": "summary", "value": annotation.summary if annotation else "", "unit": ""},
-                *[
-                    {
-                        "field": item.field,
-                        "value": item.value,
-                        "unit": item.unit,
-                    }
-                    for item in (annotation.key_information if annotation else [])
-                ],
-            ]
+    if rows:
+        _apply_store_uom_rule(rows, _matching_uom(transcription))
+    else:
+        annotation = transcription.annotation
+        rows = [
+            {"field": "document_type", "value": annotation.document_type if annotation else "", "unit": ""},
+            {"field": "language", "value": annotation.language if annotation else "", "unit": ""},
+            {"field": "title", "value": annotation.title if annotation else "", "unit": ""},
+            {"field": "summary", "value": annotation.summary if annotation else "", "unit": ""},
+            *[
+                {
+                    "field": item.field,
+                    "value": item.value,
+                    "unit": item.unit,
+                }
+                for item in (annotation.key_information if annotation else [])
+            ],
+        ]
 
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=sorted({key for row in rows for key in row}))

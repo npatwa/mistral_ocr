@@ -15,6 +15,8 @@ DOCUMENT_ANNOTATION_PROMPT = (
     "unit. If the quantity is in cases and the number of pieces per case is stated, "
     "record the unit as e.g. 'cases (12 pieces per case)'. If the document gives no "
     "basis to determine the unit, use 'unspecified'."
+    "\nBusiness rule: if the document's store information contains "
+    "'KW_DC1_Sanad', quantities are in pieces; record the unit as 'pieces'."
 )
 
 
