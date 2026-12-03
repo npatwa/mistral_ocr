@@ -1,6 +1,10 @@
+import logging
 import os
 import re
 from contextlib import asynccontextmanager
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("mistral-doc-app")
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
@@ -65,8 +69,12 @@ async def chat(request: Request):
                 *messages,
             ],
         )
-    except SDKError:
-        raise HTTPException(status_code=502, detail="Mistral API request failed.")
+    except SDKError as error:
+        logger.error("Chat failed: %s %s", error.status_code, error.body)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Mistral API request failed ({error.status_code}): {error.body}",
+        )
 
     reply = response.choices[0].message.content if response.choices else None
     return {"reply": reply or "Sorry, the model returned an empty response."}
@@ -83,8 +91,14 @@ async def transcribe(file: UploadFile = File(...)):
     content = await file.read()
     try:
         transcription = transcribe_document(client, file.filename, content)
-    except SDKError:
-        raise HTTPException(status_code=502, detail="Document transcription failed.")
+    except SDKError as error:
+        logger.error(
+            "Transcription failed: %s %s", error.status_code, error.body
+        )
+        raise HTTPException(
+            status_code=502,
+            detail=f"Document transcription failed ({error.status_code}): {error.body}",
+        )
     transcriptions[transcription.id] = transcription
     return transcription
 
