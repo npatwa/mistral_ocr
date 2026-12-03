@@ -50,12 +50,16 @@ def transcription_to_csv(transcription: Transcription) -> str:
         if not rows:
             annotation = transcription.annotation
             rows = [
-                {"field": "document_type", "value": annotation.document_type if annotation else ""},
-                {"field": "language", "value": annotation.language if annotation else ""},
-                {"field": "title", "value": annotation.title if annotation else ""},
-                {"field": "summary", "value": annotation.summary if annotation else ""},
+                {"field": "document_type", "value": annotation.document_type if annotation else "", "unit": ""},
+                {"field": "language", "value": annotation.language if annotation else "", "unit": ""},
+                {"field": "title", "value": annotation.title if annotation else "", "unit": ""},
+                {"field": "summary", "value": annotation.summary if annotation else "", "unit": ""},
                 *[
-                    {"field": item.field, "value": item.value}
+                    {
+                        "field": item.field,
+                        "value": item.value,
+                        "unit": item.unit,
+                    }
                     for item in (annotation.key_information if annotation else [])
                 ],
             ]

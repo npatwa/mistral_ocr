@@ -97,7 +97,11 @@ function renderAnnotation(annotation) {
     [
       "Key information",
       (annotation?.key_information ?? [])
-        .map((item) => `${item.field}: ${item.value}`)
+        .map((item) =>
+          item.unit && item.unit !== "unspecified"
+            ? `${item.field}: ${item.value} (${item.unit})`
+            : `${item.field}: ${item.value}`
+        )
         .join("\n"),
     ],
   ];

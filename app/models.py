@@ -4,6 +4,15 @@ from pydantic import BaseModel, Field
 class KeyInformation(BaseModel):
     field: str = Field(description="Name of the extracted field, e.g. 'total_amount'.")
     value: str = Field(description="Value of the extracted field as written in the document.")
+    unit: str = Field(
+        description=(
+            "Unit of measure of the value as stated or implied by the document context, "
+            "e.g. pieces, cases, boxes, cartons, kg, litres. Use the most specific unit "
+            "supported by the document; if a conversion is stated, include it, "
+            "e.g. 'cases (12 pieces per case)'. Use 'unspecified' when the document "
+            "gives no basis to determine the unit."
+        )
+    )
 
 
 class DocumentAnnotation(BaseModel):
