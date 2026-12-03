@@ -58,13 +58,15 @@ def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
 
 
 def transcription_to_csv(transcription: Transcription) -> str:
-    rows: list[dict[str, str]]
+    rows: list[dict[str, str]] = []
     for page in transcription.pages:
         table_rows = _markdown_table_rows(page.markdown)
         if table_rows:
-            rows = table_rows
-            break
-    else:
+            for row in table_rows:
+                row["page"] = str(page.index + 1)
+            rows.extend(table_rows)
+
+    if not rows:
         rows = [
             {"page": str(page.index + 1), "content": page.markdown}
             for page in transcription.pages

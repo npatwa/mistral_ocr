@@ -91,6 +91,9 @@ async def transcribe(file: UploadFile = File(...)):
     content = await file.read()
     try:
         transcription = transcribe_document(client, file.filename, content)
+        logger.info(
+            "Transcribed %s: %d page(s)", file.filename, transcription.page_count
+        )
     except SDKError as error:
         logger.error(
             "Transcription failed: %s %s", error.status_code, error.body
