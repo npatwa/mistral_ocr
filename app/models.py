@@ -69,6 +69,7 @@ class Transcription(BaseModel):
     page_count: int
     pages: list[TranscriptionPage]
     annotation: DocumentAnnotation | None
+    translations: dict | None = None
     created_at: str
 
 

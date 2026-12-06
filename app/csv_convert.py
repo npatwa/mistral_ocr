@@ -9,6 +9,12 @@ STORE_UOM_RULES = {
     "kw_dc1_sanad": "pieces",
 }
 
+ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
+
+
+def contains_arabic(text: str | None) -> bool:
+    return bool(text and ARABIC_RE.search(text))
+
 # Maps Arabic table headers (as produced by OCR) to English column names.
 ARABIC_COLUMN_MAP = {
     "الصنف": "item",
@@ -102,6 +108,19 @@ def transcription_to_csv(transcription: Transcription) -> str:
             for page in transcription.pages
         ]
 
+    translations = transcription.translations or {}
+    row_translations = translations.get("rows", [])
+    if row_translations:
+        by_index = {
+            entry.get("row"): entry.get("values", {})
+            for entry in row_translations
+            if isinstance(entry, dict)
+        }
+        for index, row in enumerate(rows):
+            for column, english in by_index.get(index, {}).items():
+                if column in row and isinstance(english, str) and english.strip():
+                    row[column] = english
+
     if rows:
         _apply_store_uom_rule(rows, _matching_uom(transcription))
     else:
@@ -115,9 +134,11 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 {
                     "field": item.field,
                     "value": item.value,
+                    "value_english": item.value_english,
                     "unit": item.unit,
                 }
-                for item in (annotation.key_information if annotation else [])
+                for section in ("header_fields", "footer_fields")
+                for item in (getattr(annotation, section, []) if annotation else [])
             ],
         ]
 
@@ -139,17 +160,22 @@ def transcription_to_summary_csv(transcription: Transcription) -> str:
     """CSV of the document header and footer fields."""
     rows: list[dict[str, str]] = []
     annotation = transcription.annotation
-    for section, fields in (
-        ("header", annotation.header_fields if annotation else []),
-        ("footer", annotation.footer_fields if annotation else []),
+    translations = (transcription.translations or {}).get("fields", {})
+    for section, model_section, fields in (
+        ("header", "header_fields", annotation.header_fields if annotation else []),
+        ("footer", "footer_fields", annotation.footer_fields if annotation else []),
     ):
-        for item in fields:
+        for index, item in enumerate(fields):
+            english = item.value_english
+            translated = translations.get(f"{model_section}.{index}")
+            if translated and isinstance(translated, str) and translated.strip():
+                english = translated
             rows.append(
                 {
                     "section": section,
                     "field": item.field,
                     "value": item.value,
-                    "value_english": item.value_english,
+                    "value_english": english,
                     "unit": item.unit,
                 }
             )

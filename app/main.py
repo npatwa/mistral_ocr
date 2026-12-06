@@ -13,6 +13,7 @@ from mistralai import AssistantMessage, Mistral, SystemMessage, UserMessage
 from mistralai.models import SDKError
 
 from .csv_convert import csv_base_name, transcription_to_csv, transcription_to_summary_csv
+from .translate import translate_transcription
 from .models import is_supported_file
 from .transcribe import transcribe_document
 
@@ -101,6 +102,13 @@ async def transcribe(file: UploadFile = File(...)):
             status_code=502,
             detail=f"Document transcription failed ({error.status_code}): {error.body}",
         )
+
+    try:
+        transcription.translations = translate_transcription(client, transcription)
+        if transcription.translations:
+            logger.info("Translated Arabic content for %s", file.filename)
+    except (SDKError, ValueError) as error:
+        logger.warning("Translation pass skipped: %s", error)
     transcriptions[transcription.id] = transcription
     return transcription
 
