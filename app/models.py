@@ -22,10 +22,24 @@ class DocumentAnnotation(BaseModel):
     language: str = Field(description="The language of the document.")
     title: str = Field(description="The title or main heading of the document.")
     summary: str = Field(description="A concise summary of the document content.")
-    key_information: list[KeyInformation] = Field(
+    order_number: str = Field(
         description=(
-            "Important structured fields extracted from the document, "
-            "such as names, dates, amounts, identifiers."
+            "The customer-provided order number (purchase order, sales order, "
+            "order reference) exactly as written in the document. "
+            "Empty string if the document contains none."
+        )
+    )
+    header_fields: list[KeyInformation] = Field(
+        description=(
+            "Fields found in the document header (the block at the top of the page, "
+            "before the line-item table), such as customer name, addresses, store, "
+            "order date, delivery date, order number."
+        )
+    )
+    footer_fields: list[KeyInformation] = Field(
+        description=(
+            "Fields found in the document footer (everything after the line-item "
+            "table), such as totals, taxes, payment terms, signatures, notes."
         )
     )
 

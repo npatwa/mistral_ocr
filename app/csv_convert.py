@@ -96,3 +96,30 @@ def transcription_to_csv(transcription: Transcription) -> str:
     writer.writeheader()
     writer.writerows(rows)
     return buffer.getvalue()
+
+
+def csv_base_name(transcription: Transcription) -> str:
+    """File name for CSV exports: the customer-provided order number when available."""
+    order_number = (transcription.annotation.order_number if transcription.annotation else "").strip()
+    base = order_number or transcription.file_name.rsplit(".", 1)[0]
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", base).strip("_") or "transcription"
+
+
+def transcription_to_summary_csv(transcription: Transcription) -> str:
+    """CSV of the document header and footer fields."""
+    rows: list[dict[str, str]] = []
+    annotation = transcription.annotation
+    for section, fields in (
+        ("header", annotation.header_fields if annotation else []),
+        ("footer", annotation.footer_fields if annotation else []),
+    ):
+        for item in fields:
+            rows.append(
+                {"section": section, "field": item.field, "value": item.value, "unit": item.unit}
+            )
+
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=["section", "field", "value", "unit"])
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()

@@ -17,6 +17,10 @@ DOCUMENT_ANNOTATION_PROMPT = (
     "basis to determine the unit, use 'unspecified'."
     "\nBusiness rule: if the document's store information contains "
     "'KW_DC1_Sanad', quantities are in pieces; record the unit as 'pieces'."
+    "\nSplit the fields by document section: everything above the line-item table "
+    "belongs in header_fields, everything below it (totals, terms, notes, "
+    "signatures) belongs in footer_fields. Report the customer-provided order "
+    "number in order_number exactly as written."
 )
 
 
