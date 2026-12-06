@@ -37,12 +37,56 @@ ARABIC_COLUMN_MAP = {
     "التاريخ": "date",
     "الملاحظات": "notes",
     "الاسم": "name",
+    "مجاني": "free",
+    "مجني": "free",
+    "مجان": "free",
+    "مجانئ": "free",
+    "المجاني": "free_amount",
+    "التركيز": "barcode",
+    "البنوك": "barcode",
+    "عدد الكراتين": "cartons_count",
+    "اسم الجمعية": "association_name",
+    "قطع": "pieces",
+    "حبة": "pieces",
+    "كرتون": "cartons",
+    "كراتين": "cartons",
+    "خرائن": "cartons",
+    "خزائن": "cartons",
+    "حالات": "cases",
+    "علبة": "box",
+    "علب": "boxes",
+    "قيمة المجني": "free_goods_value",
+    "قيمة المجاني": "free_goods_value",
+    "سعر البيع الأساسي": "base_selling_price",
+    "سعر البيع": "selling_price",
+    "التكلفة الأساسية": "base_cost",
+    "التكلفة": "cost",
+    "الحد": "limit",
+    "الكميات المطلوبة": "required_quantity",
+    "الباركود": "barcode",
+    "البنوكود": "barcode",
+    "م": "serial_no",
+    "اجمالي الشراء": "purchase_total",
+    "اجمالي بيع": "sales_total",
+    "اجمالي تكلفة": "total_cost",
+    "فروق الأسعار": "price_differences",
+    "اجمالي المجاني": "total_free",
+    "الصافي": "net_total",
 }
 
 
 def _map_column_name(name: str) -> str:
     normalized = unicodedata.normalize("NFKC", name).strip()
-    return ARABIC_COLUMN_MAP.get(normalized, normalized)
+    mapped = ARABIC_COLUMN_MAP.get(normalized)
+    if mapped:
+        return mapped
+    # Try without a parenthetical qualifier, e.g. "مجني (ملي/سنه)" -> "مجني"
+    base = normalized.split("(", 1)[0].strip()
+    if base and base != normalized:
+        mapped = ARABIC_COLUMN_MAP.get(base)
+        if mapped:
+            return mapped
+    return normalized
 
 
 def _matching_uom(transcription: Transcription) -> str | None:
@@ -64,9 +108,47 @@ def _apply_store_uom_rule(rows: list[dict[str, str]], uom: str | None) -> None:
         row[existing or "UOM"] = uom
 
 
+TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$")
+SEPARATOR_RE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
+
+
+def _combine_header_rows(header_rows: list[list[str]], column_count: int) -> list[str]:
+    """Combine one or more header rows into single column names.
+
+    Supports multi-level headings: a main heading that spans several sub-columns
+    is carried across the empty cells to its right in the top row, then joined
+    with the sub-heading, e.g. الكمية over قطع/كراتين becomes
+    quantity_pieces / quantity_cartons.
+    """
+    names: list[str] = []
+    seen: dict[str, int] = {}
+    carried = ""
+    for i in range(column_count):
+        parts: list[str] = []
+        for level, row in enumerate(header_rows):
+            cell = row[i] if i < len(row) else ""
+            if level == 0:
+                # Top-row headings span rightwards over empty cells.
+                if cell:
+                    carried = cell
+                cell = carried
+            if cell:
+                parts.append(_map_column_name(cell))
+        name = "_".join(dict.fromkeys(p for p in parts if p))
+        if not name:
+            name = f"column_{i + 1}"
+        if name in seen:
+            seen[name] += 1
+            name = f"{name}_{seen[name]}"
+        else:
+            seen[name] = 1
+        names.append(name)
+    return names
+
+
 def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
     table_lines = [
-        line for line in markdown.splitlines() if re.match(r"^\s*\|.*\|\s*$", line)
+        line for line in markdown.splitlines() if TABLE_LINE_RE.match(line)
     ]
     if len(table_lines) < 2:
         return None
@@ -75,10 +157,33 @@ def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
         stripped = line.strip().removeprefix("|").removesuffix("|")
         return [cell.strip() for cell in stripped.split("|")]
 
-    header = [_map_column_name(name) for name in parse_line(table_lines[0])]
+    separator_index = next(
+        (i for i, line in enumerate(table_lines) if SEPARATOR_RE.match(line)),
+        None,
+    )
+    if separator_index is None or separator_index == 0:
+        return None
+
+    header_rows = [parse_line(line) for line in table_lines[:separator_index]]
+
     body_lines = [
-        line for line in table_lines[1:] if not re.match(r"^\s*\|[\s:|-]+\|\s*$", line)
+        line for line in table_lines[separator_index + 1 :] if not SEPARATOR_RE.match(line)
     ]
+
+    # Mistral OCR often renders the sub-header row (e.g. حبة/كرتون under a
+    # spanning main heading) as the first row AFTER the separator. Detect it:
+    # a row with no digits at all but at least one non-empty cell, followed by
+    # rows that do contain data.
+    if len(body_lines) >= 2 and len(header_rows) == 1:
+        first = parse_line(body_lines[0])
+        has_digits = re.search(r"\d", body_lines[0])
+        has_text = any(cell for cell in first)
+        if not has_digits and has_text:
+            header_rows.append(first)
+            body_lines = body_lines[1:]
+
+    column_count = max(len(row) for row in header_rows)
+    header = _combine_header_rows(header_rows, column_count)
     rows = []
     for line in body_lines:
         cells = parse_line(line)
