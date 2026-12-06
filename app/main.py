@@ -1,6 +1,5 @@
 import logging
 import os
-import re
 from contextlib import asynccontextmanager
 
 logging.basicConfig(level=logging.INFO)
@@ -13,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from mistralai import AssistantMessage, Mistral, SystemMessage, UserMessage
 from mistralai.models import SDKError
 
-from .csv_convert import transcription_to_csv
+from .csv_convert import csv_base_name, transcription_to_csv, transcription_to_summary_csv
 from .models import is_supported_file
 from .transcribe import transcribe_document
 
@@ -107,7 +106,7 @@ async def transcribe(file: UploadFile = File(...)):
 
 
 @app.get("/api/transcriptions/{transcription_id}/download")
-def download(transcription_id: str):
+def download(transcription_id: str, request: Request):
     transcription = transcriptions.get(transcription_id)
     if transcription is None:
         raise HTTPException(
@@ -115,12 +114,18 @@ def download(transcription_id: str):
             detail="Transcription not found. Upload the document again.",
         )
 
-    base_name = re.sub(r"[^A-Za-z0-9_-]+", "_", transcription.file_name.rsplit(".", 1)[0])
-    csv_content = transcription_to_csv(transcription)
+    part = request.query_params.get("part", "items")
+    base_name = csv_base_name(transcription)
+    if part == "summary":
+        csv_content = transcription_to_summary_csv(transcription)
+        file_name = f"{base_name}_header_footer.csv"
+    else:
+        csv_content = transcription_to_csv(transcription)
+        file_name = f"{base_name}_line_items.csv"
     return Response(
         content=csv_content,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{base_name or "transcription"}.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
     )
 
 

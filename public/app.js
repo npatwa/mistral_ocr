@@ -12,6 +12,7 @@ const fileInput = document.getElementById("file-input");
 const transcribeForm = document.getElementById("transcribe-form");
 const transcribeBtn = document.getElementById("transcribe-btn");
 const statusEl = document.getElementById("status");
+const downloadCsvHeaderFooter = document.getElementById("download-csv-header-footer");
 const result = document.getElementById("result");
 const transcriptionEl = document.getElementById("transcription");
 const annotationTable = document.getElementById("annotation-table");
@@ -140,6 +141,7 @@ transcribeForm.addEventListener("submit", async (event) => {
       .join("\n\n");
     renderAnnotation(data.annotation);
     downloadCsv.href = `/api/transcriptions/${encodeURIComponent(data.id)}/download`;
+    downloadCsvHeaderFooter.href = `/api/transcriptions/${encodeURIComponent(data.id)}/download?part=summary`;
     statusEl.textContent = `Done: ${data.pageCount} page(s) transcribed.`;
     result.hidden = false;
   } catch (error) {
