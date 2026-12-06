@@ -2,8 +2,22 @@ from pydantic import BaseModel, Field
 
 
 class KeyInformation(BaseModel):
-    field: str = Field(description="Name of the extracted field, e.g. 'total_amount'.")
+    field: str = Field(
+        description=(
+            "Canonical English column name in snake_case, e.g. 'customer_name', "
+            "'order_number', 'order_date', 'quantity', 'total_amount', 'store'. "
+            "Map the original field label (which may be in Arabic or any language) "
+            "to the closest canonical English name."
+        )
+    )
     value: str = Field(description="Value of the extracted field as written in the document.")
+    value_english: str = Field(
+        description=(
+            "English version of the value: translate or transliterate non-English "
+            "values (e.g. Arabic names, addresses, item descriptions) into English. "
+            "If the value is already in English, repeat it unchanged."
+        )
+    )
     unit: str = Field(
         description=(
             "Unit of measure of the value as stated or implied by the document context, "
