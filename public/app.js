@@ -98,11 +98,16 @@ function renderAnnotation(annotation) {
     [
       "Key information",
       (annotation?.key_information ?? [])
-        .map((item) =>
-          item.unit && item.unit !== "unspecified"
-            ? `${item.field}: ${item.value} (${item.unit})`
-            : `${item.field}: ${item.value}`
-        )
+        .map((item) => {
+          let text = `${item.field}: ${item.value}`;
+          if (item.value_english && item.value_english !== item.value) {
+            text += ` — ${item.value_english}`;
+          }
+          if (item.unit && item.unit !== "unspecified") {
+            text += ` (${item.unit})`;
+          }
+          return text;
+        })
         .join("\n"),
     ],
   ];

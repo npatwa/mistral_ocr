@@ -1,12 +1,42 @@
 import csv
 import io
 import re
+import unicodedata
 
 from .models import Transcription
 
 STORE_UOM_RULES = {
     "kw_dc1_sanad": "pieces",
 }
+
+# Maps Arabic table headers (as produced by OCR) to English column names.
+ARABIC_COLUMN_MAP = {
+    "الصنف": "item",
+    "الأصناف": "items",
+    "البيان": "description",
+    "الوصف": "description",
+    "الكمية": "quantity",
+    "العدد": "quantity",
+    "سعر الوحدة": "unit_price",
+    "السعر": "price",
+    "الاجمالي": "total",
+    "الإجمالي": "total",
+    "الاجمالى": "total",
+    "المجموع": "total",
+    "الوحدة": "uom",
+    "وحدة القياس": "uom",
+    "كود الصنف": "item_code",
+    "رقم الصنف": "item_code",
+    "باركود": "barcode",
+    "التاريخ": "date",
+    "الملاحظات": "notes",
+    "الاسم": "name",
+}
+
+
+def _map_column_name(name: str) -> str:
+    normalized = unicodedata.normalize("NFKC", name).strip()
+    return ARABIC_COLUMN_MAP.get(normalized, normalized)
 
 
 def _matching_uom(transcription: Transcription) -> str | None:
@@ -39,7 +69,7 @@ def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
         stripped = line.strip().removeprefix("|").removesuffix("|")
         return [cell.strip() for cell in stripped.split("|")]
 
-    header = parse_line(table_lines[0])
+    header = [_map_column_name(name) for name in parse_line(table_lines[0])]
     body_lines = [
         line for line in table_lines[1:] if not re.match(r"^\s*\|[\s:|-]+\|\s*$", line)
     ]
@@ -115,11 +145,19 @@ def transcription_to_summary_csv(transcription: Transcription) -> str:
     ):
         for item in fields:
             rows.append(
-                {"section": section, "field": item.field, "value": item.value, "unit": item.unit}
+                {
+                    "section": section,
+                    "field": item.field,
+                    "value": item.value,
+                    "value_english": item.value_english,
+                    "unit": item.unit,
+                }
             )
 
     buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=["section", "field", "value", "unit"])
+    writer = csv.DictWriter(
+        buffer, fieldnames=["section", "field", "value", "value_english", "unit"]
+    )
     writer.writeheader()
     writer.writerows(rows)
     return buffer.getvalue()
