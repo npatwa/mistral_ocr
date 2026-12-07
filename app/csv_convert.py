@@ -35,6 +35,7 @@ ARABIC_COLUMN_MAP = {
     "وحدة القياس": "uom",
     "كود الصنف": "item_code",
     "رقم الصنف": "item_code",
+    "رقم السله": "item_code",  # "item number" (سلعة/سلة OCR variants)
     "باركود": "barcode",
     "التاريخ": "date",
     "الملاحظات": "notes",
@@ -72,6 +73,7 @@ ARABIC_COLUMN_MAP = {
     "اجمالي الشراء": "purchase_total",
     "اجمالي بيع": "sales_total",
     "اجمالي تكلفة": "total_cost",
+    "اجمالي التكلفة": "total_cost",  # with definite article
     "فروق الأسعار": "price_differences",
     "اجمالي المجاني": "total_free",
     "الصافي": "net_total",
@@ -107,6 +109,12 @@ def _map_column_name(name: str) -> str:
     base = key.split("(", 1)[0].strip()
     if base and base != key:
         mapped = _NORMALIZED_COLUMN_MAP.get(base)
+        if mapped:
+            return mapped
+    # Drop a currency qualifier, e.g. "اجمالي التكلفه فلس دينار" -> "اجمالي التكلفه"
+    stripped = re.sub(r"\s*فلس\s+دينار\s*", " ", key).strip()
+    if stripped and stripped != key:
+        mapped = _NORMALIZED_COLUMN_MAP.get(stripped)
         if mapped:
             return mapped
     return normalized
@@ -170,61 +178,34 @@ def _combine_header_rows(header_rows: list[list[str]], column_count: int) -> lis
 
 
 def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
-    table_lines = [
-        line for line in markdown.splitlines() if TABLE_LINE_RE.match(line)
-    ]
-    if len(table_lines) < 2:
-        return None
+    """Parse every markdown table on the page into dict rows, independently.
 
-    def parse_line(line: str) -> list[str]:
-        stripped = line.strip().removeprefix("|").removesuffix("|")
-        return [cell.strip() for cell in stripped.split("|")]
-
-    separator_index = next(
-        (i for i, line in enumerate(table_lines) if SEPARATOR_RE.match(line)),
-        None,
-    )
-    if separator_index is None or separator_index == 0:
-        return None
-
-    header_rows = [parse_line(line) for line in table_lines[:separator_index]]
-
-    body_lines = [
-        line for line in table_lines[separator_index + 1 :] if not SEPARATOR_RE.match(line)
-    ]
-
-    # Mistral OCR often renders the sub-header row (e.g. حبة/كرتون under a
-    # spanning main heading) as the first row AFTER the separator. Detect it:
-    # a row with no digits at all but at least one non-empty cell, followed by
-    # rows that do contain data.
-    if len(body_lines) >= 2 and len(header_rows) == 1:
-        first = parse_line(body_lines[0])
-        has_digits = re.search(r"\d", body_lines[0])
-        has_text = any(cell for cell in first)
-        # A row whose every non-empty cell is a single character is an
-        # OCR-mangled sub-header (e.g. كرتون/حبة reduced to ك/ح):
-        # drop it instead of merging, so the main headers carry over cleanly.
-        is_single_char_noise = has_text and all(
-            len(cell) <= 1 for cell in first if cell
-        )
-        if not has_digits and has_text and not is_single_char_noise:
-            header_rows.append(first)
-        if not has_digits and has_text:
-            body_lines = body_lines[1:]
-
-    column_count = max(len(row) for row in header_rows)
-    header = _combine_header_rows(header_rows, column_count)
-    rows = []
-    for line in body_lines:
-        cells = parse_line(line)
-        rows.append(
-            {
-                (header[i] if i < len(header) and header[i] else f"column_{i + 1}"): (
-                    cells[i] if i < len(cells) else ""
-                )
-                for i in range(max(len(header), len(cells)))
-            }
-        )
+    A page can hold several unrelated tables (date/time stamp, order info,
+    the item table, footer totals). Parsing them as one table would take the
+    first table's header for everything and mislabel all later rows, so each
+    contiguous table block is parsed with its own header. Callers filter out
+    non-item rows afterwards.
+    """
+    lines = markdown.splitlines()
+    rows: list[dict[str, str]] = []
+    for start, end in _table_blocks(lines):
+        parsed = _parse_table_block(lines[start : end + 1])
+        if not parsed:
+            continue
+        header_rows, body_cells = parsed
+        if not header_rows or not body_cells:
+            continue
+        column_count = max(len(row) for row in header_rows)
+        header = _combine_header_rows(header_rows, column_count)
+        for cells in body_cells:
+            rows.append(
+                {
+                    (header[i] if i < len(header) and header[i] else f"column_{i + 1}"): (
+                        cells[i] if i < len(cells) else ""
+                    )
+                    for i in range(max(len(header), len(cells)))
+                }
+            )
     return rows or None
 
 
@@ -269,7 +250,7 @@ ITEM_COLUMN_SOURCES = {
         "pieces",
     ],
     "price": ["selling_price", "unit_price", "base_selling_price", "price"],
-    "total_amount": ["purchase_total", "total_amount", "total", "sales_total"],
+    "total_amount": ["purchase_total", "total_amount", "total", "sales_total", "total_cost"],
 }
 
 
@@ -321,6 +302,13 @@ def transcription_to_csv(transcription: Transcription) -> str:
             item["page"] = page_number
             for column, sources in ITEM_COLUMN_SOURCES.items():
                 item[column] = _pick(row, sources)
+
+            # Some layouts (e.g. SALMIYA L.P.O.) have no barcode column: the
+            # EAN is printed at the end of the description text instead.
+            if not item["barcode"] and item["description"]:
+                match = re.findall(r"\d{12,14}", item["description"])
+                if match:
+                    item["barcode"] = match[-1]
 
             # A bare quantity column with no case/piece split: the store UOM
             # rule decides whether it counts as pieces or cases.
