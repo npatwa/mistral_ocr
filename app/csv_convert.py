@@ -67,6 +67,7 @@ ARABIC_COLUMN_MAP = {
     "الكميات المطلوبة": "required_quantity",
     "الباركود": "barcode",
     "البنوكود": "barcode",
+    "البركود": "barcode",  # OCR typo: missing alef
     "م": "serial_no",
     "اجمالي الشراء": "purchase_total",
     "اجمالي بيع": "sales_total",
@@ -77,15 +78,35 @@ ARABIC_COLUMN_MAP = {
 }
 
 
+_DIACRITICS_RE = re.compile(r"[\u064B-\u0652\u0670\u0640]")
+
+
+def _normalize_arabic(name: str) -> str:
+    """Unify Arabic letter variants so OCR spelling differences still match
+    (hamza forms -> plain alef, ta-marbuta -> ha, alef maqsura -> ya)."""
+    normalized = unicodedata.normalize("NFKC", name)
+    normalized = _DIACRITICS_RE.sub("", normalized)
+    for source, target in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي")):
+        normalized = normalized.replace(source, target)
+    return normalized
+
+
+# Lookup table with normalized keys, built once at import time.
+_NORMALIZED_COLUMN_MAP = {
+    _normalize_arabic(name): mapped for name, mapped in ARABIC_COLUMN_MAP.items()
+}
+
+
 def _map_column_name(name: str) -> str:
     normalized = unicodedata.normalize("NFKC", name).strip()
-    mapped = ARABIC_COLUMN_MAP.get(normalized)
+    key = _normalize_arabic(normalized)
+    mapped = _NORMALIZED_COLUMN_MAP.get(key)
     if mapped:
         return mapped
     # Try without a parenthetical qualifier, e.g. "مجني (ملي/سنه)" -> "مجني"
-    base = normalized.split("(", 1)[0].strip()
-    if base and base != normalized:
-        mapped = ARABIC_COLUMN_MAP.get(base)
+    base = key.split("(", 1)[0].strip()
+    if base and base != key:
+        mapped = _NORMALIZED_COLUMN_MAP.get(base)
         if mapped:
             return mapped
     return normalized
@@ -180,8 +201,15 @@ def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
         first = parse_line(body_lines[0])
         has_digits = re.search(r"\d", body_lines[0])
         has_text = any(cell for cell in first)
-        if not has_digits and has_text:
+        # A row whose every non-empty cell is a single character is an
+        # OCR-mangled sub-header (e.g. كرتون/حبة reduced to ك/ح):
+        # drop it instead of merging, so the main headers carry over cleanly.
+        is_single_char_noise = has_text and all(
+            len(cell) <= 1 for cell in first if cell
+        )
+        if not has_digits and has_text and not is_single_char_noise:
             header_rows.append(first)
+        if not has_digits and has_text:
             body_lines = body_lines[1:]
 
     column_count = max(len(row) for row in header_rows)
@@ -433,8 +461,14 @@ def _parse_table_block(block_lines: list[str]):
     # Sub-header row rendered after the separator (see _markdown_table_rows).
     if len(body_lines) >= 2 and len(header_rows) == 1:
         first = parse_line(body_lines[0])
-        if not re.search(r"\d", body_lines[0]) and any(first):
-            header_rows.append(first)
+        has_digits = re.search(r"\d", body_lines[0])
+        has_text = any(first)
+        is_single_char_noise = has_text and all(
+            len(cell) <= 1 for cell in first if cell
+        )
+        if not has_digits and has_text:
+            if not is_single_char_noise:
+                header_rows.append(first)
             body_lines = body_lines[1:]
     return header_rows, [parse_line(line) for line in body_lines]
 
