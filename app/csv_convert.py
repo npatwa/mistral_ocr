@@ -2,6 +2,7 @@ import csv
 import io
 import re
 import unicodedata
+from pathlib import Path
 
 from .mappings import lookup_customer
 from .models import Transcription
@@ -9,6 +10,9 @@ from .models import Transcription
 STORE_UOM_RULES = {
     "kw_dc1_sanad": "pieces",
 }
+
+# User-maintained table-header synonyms (see column_map.csv).
+COLUMN_MAP_FILE = Path("column_map.csv")
 
 ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 
@@ -115,22 +119,69 @@ _NORMALIZED_COLUMN_MAP = {
 }
 
 
+# Cache for column_map.csv, invalidated when the file changes on disk so
+# edits take effect without restarting the server.
+_COLUMN_MAP_CACHE: tuple[tuple[int, int], dict[str, str]] | None = None
+
+
+def _user_column_map() -> dict[str, str]:
+    """Load user-maintained header synonyms from column_map.csv.
+
+    Rows are `header,output_name`; lines starting with '#' are comments.
+    Keys are normalized the same way as the built-in map (Arabic letter
+    variants folded, lowercased). Returns an empty dict when the file does
+    not exist or cannot be read.
+    """
+    global _COLUMN_MAP_CACHE
+    try:
+        stat = COLUMN_MAP_FILE.stat()
+    except OSError:
+        return {}
+    cache_key = (stat.st_mtime_ns, stat.st_size)
+    if _COLUMN_MAP_CACHE and _COLUMN_MAP_CACHE[0] == cache_key:
+        return _COLUMN_MAP_CACHE[1]
+
+    mapping: dict[str, str] = {}
+    try:
+        with COLUMN_MAP_FILE.open(encoding="utf-8-sig", newline="") as handle:
+            for row in csv.reader(handle):
+                if len(row) < 2:
+                    continue
+                header, output_name = row[0].strip(), row[1].strip()
+                if not header or not output_name or header.startswith("#"):
+                    continue
+                if header.lower() == "header":
+                    continue
+                mapping[_normalize_arabic(header).lower()] = output_name
+    except (OSError, csv.Error, UnicodeDecodeError):
+        return {}
+    _COLUMN_MAP_CACHE = (cache_key, mapping)
+    return mapping
+
+
 def _map_column_name(name: str) -> str:
     normalized = unicodedata.normalize("NFKC", name).strip()
     key = _normalize_arabic(normalized).lower()
-    mapped = _NORMALIZED_COLUMN_MAP.get(key)
+    user_map = _user_column_map()
+
+    def lookup(candidate: str) -> str:
+        # The user file wins, so new supplier vocabularies can also override
+        # a built-in mapping without touching the code.
+        return user_map.get(candidate) or _NORMALIZED_COLUMN_MAP.get(candidate, "")
+
+    mapped = lookup(key)
     if mapped:
         return mapped
-    # Try without a parenthetical qualifier, e.g. "مجني (ملي/سنه)" -> "مجني"
+    # Try without a parenthetical qualifier, e.g. "مجاني (ملي/سنه)" -> "مجاني"
     base = key.split("(", 1)[0].strip()
     if base and base != key:
-        mapped = _NORMALIZED_COLUMN_MAP.get(base)
+        mapped = lookup(base)
         if mapped:
             return mapped
     # Drop a currency qualifier, e.g. "اجمالي التكلفه فلس دينار" -> "اجمالي التكلفه"
     stripped = re.sub(r"\s*فلس\s+دينار\s*", " ", key).strip()
     if stripped and stripped != key:
-        mapped = _NORMALIZED_COLUMN_MAP.get(stripped)
+        mapped = lookup(stripped)
         if mapped:
             return mapped
     return normalized

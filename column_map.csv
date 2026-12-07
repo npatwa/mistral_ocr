@@ -1,0 +1,15 @@
+header,output_name
+# Add one row per table header your suppliers use (exact header text as it
+# appears in the transcription), then the internal column it feeds.
+# Lines starting with # are comments. Edits are picked up automatically,
+# no restart needed. These entries override the built-in mappings.
+#
+# Valid output names:
+#   barcode, item_code, description, case_quantity, piece_quantity,
+#   price, total_amount, uom, serial_no, quantity, required_quantity
+#
+# Examples:
+# Article Description,description
+# Net Price,price
+# Total Value,total
+# Pack Size,uom
