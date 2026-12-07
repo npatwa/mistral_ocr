@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from mistralai import DocumentURLChunk, Mistral
 from mistralai.extra import response_format_from_pydantic_model
 
+from .csv_convert import canonicalize_table_columns
 from .models import DocumentAnnotation, Transcription
 
 DOCUMENT_ANNOTATION_PROMPT = (
@@ -78,6 +79,10 @@ def transcribe_document(
         {"index": page.index, "markdown": page.markdown or ""}
         for page in (ocr_response.pages or [])
     ]
+
+    # Mistral OCR can emit identical Arabic tables in mirrored column order on
+    # different pages; align every page to the first item table's order.
+    canonicalize_table_columns(pages)
 
     annotation = ocr_response.document_annotation
     if isinstance(annotation, str):
