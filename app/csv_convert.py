@@ -86,6 +86,12 @@ ARABIC_COLUMN_MAP = {
     "unit price kd": "unit_price",
     "net amount kd": "total",
     "gross amount discount": "gross_total",
+    # English headers (LuLu style LPOs)
+    "item": "serial_no",  # English line-number column; Arabic الصنف maps to "item"
+    "article": "item_code",
+    "article description": "description",
+    "net price": "price",
+    "total value": "total",
 }
 
 
