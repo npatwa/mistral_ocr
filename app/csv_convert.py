@@ -245,6 +245,10 @@ ITEM_COLUMN_SOURCES = {
 }
 
 
+def _has_digit(text: str) -> bool:
+    return any(ch.isdigit() for ch in text)
+
+
 def _pick(row: dict[str, str], names: list[str]) -> str:
     """First non-empty value in row among the candidate column names."""
     lowered = {key.lower(): (value or "").strip() for key, value in row.items()}
@@ -308,8 +312,23 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 line = str(line_no)
 
             # Keep only real item rows: drop footer totals tables, notes
-            # tables and section headers that have none of these.
-            if not (item["barcode"] or item["item_code"] or item["description"]):
+            # tables and section headers. Those junk rows never carry a
+            # description or a barcode. A real item row must additionally
+            # have a numeric barcode/item code or numeric quantity/price
+            # data (documents without barcodes still pass).
+            if not (item["description"] or item["barcode"]):
+                continue
+            numeric = (
+                _has_digit(item["barcode"])
+                or _has_digit(item["item_code"])
+                or _has_digit(
+                    item["case_quantity"]
+                    + item["piece_quantity"]
+                    + item["price"]
+                    + item["total_amount"]
+                )
+            )
+            if not numeric:
                 continue
             item["line"] = line
             items.append(item)
@@ -365,3 +384,168 @@ def transcription_to_header_csv(transcription: Transcription) -> str:
     writer.writeheader()
     writer.writerow(row)
     return buffer.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Cross-page column-order canonicalization
+# ---------------------------------------------------------------------------
+
+# A table is treated as the item table when its (mapped) header contains at
+# least this many of these signature column names.
+ITEM_SIGNATURE_COLUMNS = {"barcode", "item_code", "description", "serial_no"}
+
+
+def _table_blocks(lines: list[str]) -> list[tuple[int, int]]:
+    """Contiguous markdown-table line ranges (inclusive start/end indices)."""
+    blocks: list[tuple[int, int]] = []
+    start: int | None = None
+    for i, line in enumerate(lines):
+        if TABLE_LINE_RE.match(line):
+            if start is None:
+                start = i
+        elif start is not None:
+            blocks.append((start, i - 1))
+            start = None
+    if start is not None:
+        blocks.append((start, len(lines) - 1))
+    return blocks
+
+
+def _parse_table_block(block_lines: list[str]):
+    """Parse raw markdown table lines into (header_rows, body_rows) cells."""
+    def parse_line(line: str) -> list[str]:
+        stripped = line.strip().removeprefix("|").removesuffix("|")
+        return [cell.strip() for cell in stripped.split("|")]
+
+    separator_index = next(
+        (i for i, line in enumerate(block_lines) if SEPARATOR_RE.match(line)),
+        None,
+    )
+    if separator_index is None or separator_index == 0:
+        return None
+
+    header_rows = [parse_line(line) for line in block_lines[:separator_index]]
+    body_lines = [
+        line
+        for line in block_lines[separator_index + 1 :]
+        if not SEPARATOR_RE.match(line)
+    ]
+    # Sub-header row rendered after the separator (see _markdown_table_rows).
+    if len(body_lines) >= 2 and len(header_rows) == 1:
+        first = parse_line(body_lines[0])
+        if not re.search(r"\d", body_lines[0]) and any(first):
+            header_rows.append(first)
+            body_lines = body_lines[1:]
+    return header_rows, [parse_line(line) for line in body_lines]
+
+
+def canonicalize_table_columns(pages: list[dict]) -> None:
+    """Reorder every page's item-table columns to match the first item table.
+
+    Mistral OCR emits Arabic tables right-to-left on some pages and mirrored
+    (left-to-right) on others, so identical tables get different header orders.
+    Reordering the columns by their (mapped) names keeps the transcription and
+    every downstream CSV consistent across pages. Operates in place on page
+    dicts with a "markdown" key.
+    """
+    parsed = []  # (page, start, end, header_rows, body_rows, names)
+    for page in pages:
+        lines = page["markdown"].splitlines()
+        for start, end in _table_blocks(lines):
+            cells = _parse_table_block(lines[start : end + 1])
+            if not cells:
+                continue
+            header_rows, body_rows = cells
+            column_count = max(len(row) for row in header_rows)
+            names = _combine_header_rows(header_rows, column_count)
+            parsed.append((page, start, end, header_rows, body_rows, names))
+
+    canonical: list[str] | None = None
+    for _, _, _, _, _, names in parsed:
+        named = [n for n in names if not n.startswith("column_")]
+        if len(names) >= 5 and len(ITEM_SIGNATURE_COLUMNS & set(named)) >= 2:
+            canonical = names
+            break
+    if canonical is None:
+        return
+
+    for page, start, end, header_rows, body_rows, names in parsed:
+        if names == canonical:
+            continue
+        named = [n for n in names if not n.startswith("column_")]
+        overlap = len(set(named) & set(canonical))
+        if overlap < 2 or overlap * 2 < len(named):
+            continue  # e.g. a footer totals table: different table entirely
+        _reorder_table_block(page, start, end, header_rows, body_rows, names, canonical)
+
+
+def _reorder_table_block(
+    page: dict,
+    start: int,
+    end: int,
+    header_rows: list[list[str]],
+    body_rows: list[list[str]],
+    names: list[str],
+    canonical: list[str],
+) -> None:
+    lines = page["markdown"].splitlines()
+
+    # Map each canonical column to this table's column (first unused match,
+    # so duplicated names line up in order).
+    used: set[int] = set()
+    mapping: list[int | None] = []
+    for name in canonical:
+        index = next(
+            (i for i, n in enumerate(names) if n == name and i not in used),
+            None,
+        )
+        mapping.append(index)
+        if index is not None:
+            used.add(index)
+    # Columns of this table that have no canonical counterpart keep their
+    # relative order after the canonical ones.
+    order: list[int | None] = mapping + [i for i in range(len(names)) if i not in used]
+
+    def cell(cells: list[str], i: int | None) -> str:
+        return cells[i] if i is not None and i < len(cells) else ""
+
+    # Sub-header row (last header row) and body rows simply follow the column
+    # mapping, so every cell stays under its own heading.
+    sub_row = header_rows[-1] if len(header_rows) >= 2 else None
+    new_sub = [cell(sub_row, i) for i in order] if sub_row is not None else None
+
+    # Rebuild the main header row: on mirrored pages the spanning heading text
+    # sits at the far cell of its span, which breaks the carry heuristic. Put
+    # each spanning text back on the FIRST column of its sub-header group.
+    main_row = header_rows[0]
+    new_main: list[str] = []
+    j = 0
+    while j < len(order):
+        if new_sub is not None and new_sub[j]:
+            group = j
+            while group + 1 < len(new_sub) and new_sub[group + 1]:
+                group += 1
+            text = next(
+                (cell(main_row, order[k]) for k in range(j, group + 1) if cell(main_row, order[k])),
+                "",
+            )
+            new_main.append(text)
+            for k in range(j + 1, group + 1):
+                new_main.append("")
+            j = group + 1
+        else:
+            new_main.append(cell(main_row, order[j]))
+            j += 1
+
+    new_header_rows = [new_main]
+    if new_sub is not None:
+        new_header_rows.append(new_sub)
+
+    width = len(order)
+    new_lines = ["| " + " | ".join(row) + " |" for row in new_header_rows]
+    new_lines.append("| " + " | ".join(["---"] * width) + " |")
+    new_lines.extend(
+        "| " + " | ".join(cell(row, i) for i in order) + " |" for row in body_rows
+    )
+    lines[start : end + 1] = new_lines
+    page["markdown"] = "\n".join(lines)
