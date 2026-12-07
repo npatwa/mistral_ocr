@@ -53,6 +53,32 @@ Alternatively: `python -m app.main`.
 
 Pydantic models for the annotation schema live in `app/models.py`; the OCR + annotation flow in `app/transcribe.py`; CSV conversion in `app/csv_convert.py`.
 
+## CSV exports
+
+Two CSV files are generated per transcription, both named after the customer-provided order number found in the document (falling back to the uploaded file name):
+
+- **`<order number>_items.csv`** — one row per line item across all pages, with the fixed columns:
+  `page, line, barcode, item_code, description, case_quantity, piece_quantity, price, total_amount`
+- **`<order number>_header.csv`** — a single header row with the fixed columns:
+  `internal_customer_code, branch_code, order_number, order_date, delivery_date, discount_free_of_cost_instructions`
+
+Arabic values (item descriptions, discount/free-of-cost instructions, etc.) are translated to English automatically before the CSVs are written.
+
+## Customer mapping (`mappings.csv`)
+
+The header CSV maps the document's customer name and branch to your internal codes. Maintain this in **`mappings.csv`** in the project root:
+
+```csv
+customer_name,branch,customer_code,branch_code
+جمعية مدينة سعد التعاونية,فرع قطعة 9,CUST-001,BR-09
+جمعية مدينة سعد التعاونية,,CUST-001,
+```
+
+- Edit the file any time — it is re-read on every transcription, no restart needed.
+- Matching is tolerant of Arabic letter variants and OCR noise: a row matches when the mapped customer name and the document's customer name contain each other (ignoring punctuation and spacing), so `فرع قطعة 9` matches a document branch line like `الي موقع 18 - فرع قطعة (9ج)`.
+- The row with the most specific branch match wins; a row with an empty `branch` acts as a customer-level default (its `branch_code` may be empty).
+- If nothing matches, `internal_customer_code` / `branch_code` are left empty in the header CSV.
+
 ## API (curl examples)
 
 ```bash
@@ -64,6 +90,9 @@ curl -s http://localhost:3000/api/chat \
 # Transcribe a document
 curl -s http://localhost:3000/api/transcribe -F file=@invoice.pdf
 
-# Download the CSV (use the id returned above)
+# Download the item CSV (use the id returned above)
 curl -sOJ http://localhost:3000/api/transcriptions/<id>/download
+
+# Download the header CSV
+curl -sOJ "http://localhost:3000/api/transcriptions/<id>/download?part=header"
 ```

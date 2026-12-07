@@ -3,6 +3,7 @@ import io
 import re
 import unicodedata
 
+from .mappings import lookup_customer
 from .models import Transcription
 
 STORE_UOM_RULES = {
@@ -19,6 +20,7 @@ def contains_arabic(text: str | None) -> bool:
 ARABIC_COLUMN_MAP = {
     "الصنف": "item",
     "الأصناف": "items",
+    "الاصناف": "items",  # plain alef variant
     "البيان": "description",
     "الوصف": "description",
     "الكمية": "quantity",
@@ -198,7 +200,63 @@ def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
     return rows or None
 
 
+# Fixed schemas requested by the user.
+ITEM_COLUMNS = [
+    "page",
+    "line",
+    "barcode",
+    "item_code",
+    "description",
+    "case_quantity",
+    "piece_quantity",
+    "price",
+    "total_amount",
+]
+
+HEADER_COLUMNS = [
+    "internal_customer_code",
+    "branch_code",
+    "order_number",
+    "order_date",
+    "delivery_date",
+    "discount_free_of_cost_instructions",
+]
+
+# Parsed table column names (after Arabic mapping and multi-level header
+# combining) that may feed each fixed item column, in priority order.
+ITEM_COLUMN_SOURCES = {
+    "barcode": ["barcode"],
+    "item_code": ["item_code"],
+    "description": ["description", "item", "items"],
+    "case_quantity": [
+        "required_quantity_cartons",
+        "quantity_cartons",
+        "cartons",
+        "cases",
+        "cartons_count",
+    ],
+    "piece_quantity": [
+        "required_quantity_pieces",
+        "quantity_pieces",
+        "pieces",
+    ],
+    "price": ["selling_price", "unit_price", "base_selling_price", "price"],
+    "total_amount": ["purchase_total", "total_amount", "total", "sales_total"],
+}
+
+
+def _pick(row: dict[str, str], names: list[str]) -> str:
+    """First non-empty value in row among the candidate column names."""
+    lowered = {key.lower(): (value or "").strip() for key, value in row.items()}
+    for name in names:
+        value = lowered.get(name, "")
+        if value:
+            return value
+    return ""
+
+
 def transcription_to_csv(transcription: Transcription) -> str:
+    """Fixed-schema line-items CSV: one row per ordered item across all pages."""
     rows: list[dict[str, str]] = []
     for page in transcription.pages:
         table_rows = _markdown_table_rows(page.markdown)
@@ -206,12 +264,6 @@ def transcription_to_csv(transcription: Transcription) -> str:
             for row in table_rows:
                 row["page"] = str(page.index + 1)
             rows.extend(table_rows)
-
-    if not rows:
-        rows = [
-            {"page": str(page.index + 1), "content": page.markdown}
-            for page in transcription.pages
-        ]
 
     translations = transcription.translations or {}
     row_translations = translations.get("rows", [])
@@ -226,32 +278,54 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 if column in row and isinstance(english, str) and english.strip():
                     row[column] = english
 
-    if rows:
-        _apply_store_uom_rule(rows, _matching_uom(transcription))
-    else:
-        annotation = transcription.annotation
-        rows = [
-            {"field": "document_type", "value": annotation.document_type if annotation else "", "unit": ""},
-            {"field": "language", "value": annotation.language if annotation else "", "unit": ""},
-            {"field": "title", "value": annotation.title if annotation else "", "unit": ""},
-            {"field": "summary", "value": annotation.summary if annotation else "", "unit": ""},
-            *[
-                {
-                    "field": item.field,
-                    "value": item.value,
-                    "value_english": item.value_english,
-                    "unit": item.unit,
-                }
-                for section in ("header_fields", "footer_fields")
-                for item in (getattr(annotation, section, []) if annotation else [])
-            ],
-        ]
+    uom_rule = _matching_uom(transcription)
+    items: list[dict[str, str]] = []
+    for page_number in sorted({row.get("page", "") for row in rows}, key=_page_sort_key):
+        line_no = 0
+        for row in rows:
+            if row.get("page", "") != page_number:
+                continue
+            item = {column: "" for column in ITEM_COLUMNS}
+            item["page"] = page_number
+            for column, sources in ITEM_COLUMN_SOURCES.items():
+                item[column] = _pick(row, sources)
+
+            # A bare quantity column with no case/piece split: the store UOM
+            # rule decides whether it counts as pieces or cases.
+            if not item["case_quantity"] and not item["piece_quantity"]:
+                generic = _pick(row, ["required_quantity", "quantity"])
+                if generic:
+                    if uom_rule == "pieces":
+                        item["piece_quantity"] = generic
+                    else:
+                        item["case_quantity"] = generic
+
+            serial = _pick(row, ["serial_no", "sr", "sr_no", "line"])
+            if serial.isdigit():
+                line = serial
+            else:
+                line_no += 1
+                line = str(line_no)
+
+            # Keep only real item rows: drop footer totals tables, notes
+            # tables and section headers that have none of these.
+            if not (item["barcode"] or item["item_code"] or item["description"]):
+                continue
+            item["line"] = line
+            items.append(item)
 
     buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=sorted({key for row in rows for key in row}))
+    writer = csv.DictWriter(buffer, fieldnames=ITEM_COLUMNS, extrasaction="ignore")
     writer.writeheader()
-    writer.writerows(rows)
+    writer.writerows(items)
     return buffer.getvalue()
+
+
+def _page_sort_key(page: str):
+    try:
+        return (0, int(page))
+    except ValueError:
+        return (1, page)
 
 
 def csv_base_name(transcription: Transcription) -> str:
@@ -261,34 +335,33 @@ def csv_base_name(transcription: Transcription) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "_", base).strip("_") or "transcription"
 
 
-def transcription_to_summary_csv(transcription: Transcription) -> str:
-    """CSV of the document header and footer fields."""
-    rows: list[dict[str, str]] = []
+def transcription_to_header_csv(transcription: Transcription) -> str:
+    """Fixed-schema header CSV: a single row of order-level fields."""
     annotation = transcription.annotation
     translations = (transcription.translations or {}).get("fields", {})
-    for section, model_section, fields in (
-        ("header", "header_fields", annotation.header_fields if annotation else []),
-        ("footer", "footer_fields", annotation.footer_fields if annotation else []),
-    ):
-        for index, item in enumerate(fields):
-            english = item.value_english
-            translated = translations.get(f"{model_section}.{index}")
-            if translated and isinstance(translated, str) and translated.strip():
-                english = translated
-            rows.append(
-                {
-                    "section": section,
-                    "field": item.field,
-                    "value": item.value,
-                    "value_english": english,
-                    "unit": item.unit,
-                }
-            )
+
+    def field(name: str) -> str:
+        value = getattr(annotation, name, "") if annotation else ""
+        translated = translations.get(f"annotation.{name}")
+        if isinstance(translated, str) and translated.strip():
+            return translated.strip()
+        return (value or "").strip()
+
+    customer_code, branch_code = lookup_customer(
+        field("customer_name"), field("branch")
+    )
+
+    row = {
+        "internal_customer_code": customer_code,
+        "branch_code": branch_code,
+        "order_number": field("order_number"),
+        "order_date": field("order_date"),
+        "delivery_date": field("delivery_date"),
+        "discount_free_of_cost_instructions": field("discount_free_instructions"),
+    }
 
     buffer = io.StringIO()
-    writer = csv.DictWriter(
-        buffer, fieldnames=["section", "field", "value", "value_english", "unit"]
-    )
+    writer = csv.DictWriter(buffer, fieldnames=HEADER_COLUMNS)
     writer.writeheader()
-    writer.writerows(rows)
+    writer.writerow(row)
     return buffer.getvalue()
