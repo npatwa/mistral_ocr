@@ -43,6 +43,35 @@ class DocumentAnnotation(BaseModel):
             "Empty string if the document contains none."
         )
     )
+    customer_name: str = Field(
+        description=(
+            "The customer / association / company the order is addressed to, "
+            "exactly as written (e.g. 'جمعية مدينة سعد التعاونية'). "
+            "Empty string if none."
+        )
+    )
+    branch: str = Field(
+        description=(
+            "The branch / delivery site / location line exactly as written "
+            "(e.g. 'الي موقع 18 - فرع قطعة (9ج)'). Empty string if none."
+        )
+    )
+    order_date: str = Field(
+        description="The order date exactly as written in the document. Empty string if none."
+    )
+    delivery_date: str = Field(
+        description=(
+            "The delivery / supply date (e.g. 'رقم التزويد: 2026-11-12') "
+            "exactly as written. Empty string if none."
+        )
+    )
+    discount_free_instructions: str = Field(
+        description=(
+            "Any instructions about discounts or free-of-cost goods, verbatim, "
+            "e.g. '5% خصم من الحساب + 8% مجاني جرد 2026 بشعار بعد التسليم'. "
+            "Empty string if the document contains none."
+        )
+    )
     header_fields: list[KeyInformation] = Field(
         description=(
             "Fields found in the document header (the block at the top of the page, "

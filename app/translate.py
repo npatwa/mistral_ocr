@@ -59,6 +59,16 @@ def translate_transcription(
         for i, item in enumerate(annotation.footer_fields):
             if contains_arabic(item.value):
                 fields[f"footer_fields.{i}"] = item.value
+        for key in (
+            "customer_name",
+            "branch",
+            "order_date",
+            "delivery_date",
+            "discount_free_instructions",
+        ):
+            value = getattr(annotation, key, "")
+            if contains_arabic(value):
+                fields[f"annotation.{key}"] = value
 
     rows = _collect_table_rows(transcription)
     table_input = [

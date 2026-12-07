@@ -21,6 +21,7 @@ DOCUMENT_ANNOTATION_PROMPT = (
     "- 'المتجر' / 'المستودع' / 'المخزن' -> store\n"
     "- 'العنوان' -> address\n"
     "- 'الهاتف' / 'الجوال' -> phone\n"
+    "- 'خصم' -> discount, 'مجاني' / 'مجني' -> free_of_cost\n"
     "For labels not in this list, choose the closest sensible English snake_case name."
     "\nValues: keep 'value' exactly as written in the document; in 'value_english' "
     "provide the English translation or transliteration of non-English values "
@@ -39,6 +40,17 @@ DOCUMENT_ANNOTATION_PROMPT = (
     "belongs in header_fields, everything below it (totals, terms, notes, "
     "signatures) belongs in footer_fields. Report the customer-provided order "
     "number in order_number exactly as written."
+    "\nAlso fill these top-level fields exactly as written in the document, with "
+    "an empty string when the document does not contain them:"
+    "\n- customer_name: the customer / association / company the order is "
+    "addressed to (e.g. 'جمعية مدينة سعد التعاونية')."
+    "\n- branch: the branch / delivery site / location line (e.g. "
+    "'الي موقع 18 - فرع قطعة (9ج)') as written in the header or 'to' line."
+    "\n- order_date: the order / document date."
+    "\n- delivery_date: the delivery / supply date (e.g. 'رقم التزويد: 2026-11-12')."
+    "\n- discount_free_instructions: any instructions about discounts or "
+    "free-of-cost goods, verbatim (e.g. '5% خصم من الحساب + 8% مجاني "
+    "جرد 2026 بشعار بعد التسليم'). Empty string if none."
 )
 
 
