@@ -77,6 +77,15 @@ ARABIC_COLUMN_MAP = {
     "فروق الأسعار": "price_differences",
     "اجمالي المجاني": "total_free",
     "الصافي": "net_total",
+    # English headers (City Hypermarket style LPOs)
+    "no": "serial_no",
+    "no.": "serial_no",
+    "uom": "uom",
+    "description product code/bar code/reference": "description",
+    "ordered quantity pack loose": "required_quantity",
+    "unit price kd": "unit_price",
+    "net amount kd": "total",
+    "gross amount discount": "gross_total",
 }
 
 
@@ -93,15 +102,16 @@ def _normalize_arabic(name: str) -> str:
     return normalized
 
 
-# Lookup table with normalized keys, built once at import time.
+# Lookup table with normalized, lowercased keys, built once at import time.
+# (lower() is a no-op for Arabic but makes English headers case-insensitive.)
 _NORMALIZED_COLUMN_MAP = {
-    _normalize_arabic(name): mapped for name, mapped in ARABIC_COLUMN_MAP.items()
+    _normalize_arabic(name).lower(): mapped for name, mapped in ARABIC_COLUMN_MAP.items()
 }
 
 
 def _map_column_name(name: str) -> str:
     normalized = unicodedata.normalize("NFKC", name).strip()
-    key = _normalize_arabic(normalized)
+    key = _normalize_arabic(normalized).lower()
     mapped = _NORMALIZED_COLUMN_MAP.get(key)
     if mapped:
         return mapped
@@ -189,23 +199,23 @@ def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
     lines = markdown.splitlines()
     rows: list[dict[str, str]] = []
     for start, end in _table_blocks(lines):
-        parsed = _parse_table_block(lines[start : end + 1])
-        if not parsed:
+        parsed_tables = _parse_table_block(lines[start : end + 1])
+        if not parsed_tables:
             continue
-        header_rows, body_cells = parsed
-        if not header_rows or not body_cells:
-            continue
-        column_count = max(len(row) for row in header_rows)
-        header = _combine_header_rows(header_rows, column_count)
-        for cells in body_cells:
-            rows.append(
-                {
-                    (header[i] if i < len(header) and header[i] else f"column_{i + 1}"): (
-                        cells[i] if i < len(cells) else ""
-                    )
-                    for i in range(max(len(header), len(cells)))
-                }
-            )
+        for header_rows, body_cells in parsed_tables:
+            if not header_rows or not body_cells:
+                continue
+            column_count = max(len(row) for row in header_rows)
+            header = _combine_header_rows(header_rows, column_count)
+            for cells in body_cells:
+                rows.append(
+                    {
+                        (header[i] if i < len(header) and header[i] else f"column_{i + 1}"): (
+                            cells[i] if i < len(cells) else ""
+                        )
+                        for i in range(max(len(header), len(cells)))
+                    }
+                )
     return rows or None
 
 
@@ -303,8 +313,25 @@ def transcription_to_csv(transcription: Transcription) -> str:
             for column, sources in ITEM_COLUMN_SOURCES.items():
                 item[column] = _pick(row, sources)
 
-            # Some layouts (e.g. SALMIYA L.P.O.) have no barcode column: the
-            # EAN is printed at the end of the description text instead.
+            # Some layouts embed the item codes inside the description text.
+            # Braced style (City Hypermarket): {item_code} {barcode} {reference}.
+            if item["description"]:
+                braces = re.findall(r"\{(\d+)\}", item["description"])
+                if braces:
+                    if not item["item_code"]:
+                        item["item_code"] = braces[0]
+                    if not item["barcode"]:
+                        barcode = next(
+                            (code for code in braces if len(code) == 13), None
+                        )
+                        if barcode is None and len(braces) > 1:
+                            second = braces[1]
+                            if 12 <= len(second) <= 14:
+                                barcode = second
+                        if barcode:
+                            item["barcode"] = barcode
+            # Plain style (SALMIYA L.P.O.): the EAN printed at the end of the
+            # description text.
             if not item["barcode"] and item["description"]:
                 match = re.findall(r"\d{12,14}", item["description"])
                 if match:
@@ -427,38 +454,85 @@ def _table_blocks(lines: list[str]) -> list[tuple[int, int]]:
     return blocks
 
 
-def _parse_table_block(block_lines: list[str]):
-    """Parse raw markdown table lines into (header_rows, body_rows) cells."""
+def _parse_table_block(block_lines: list[str]) -> list[tuple[list[list[str]], list[list[str]]]] | None:
+    """Parse raw markdown table lines into (header_rows, body_rows) tables.
+
+    A contiguous block can hold several adjacent tables (e.g. an order-info
+    table directly followed by the item table, with no blank line between,
+    or an item table whose header row has no separator line under it).
+    Each separator row starts a new table; a text row immediately followed by
+    a data row also starts a new table.
+    """
     def parse_line(line: str) -> list[str]:
         stripped = line.strip().removeprefix("|").removesuffix("|")
         return [cell.strip() for cell in stripped.split("|")]
 
-    separator_index = next(
-        (i for i, line in enumerate(block_lines) if SEPARATOR_RE.match(line)),
-        None,
-    )
-    if separator_index is None or separator_index == 0:
+    def is_text_line(line: str) -> bool:
+        cells = parse_line(line)
+        return any(cells) and not re.search(r"\d", line)
+
+    sep_indexes = [
+        i for i, line in enumerate(block_lines) if SEPARATOR_RE.match(line)
+    ]
+    if not sep_indexes or sep_indexes[0] == 0:
         return None
 
-    header_rows = [parse_line(line) for line in block_lines[:separator_index]]
-    body_lines = [
-        line
-        for line in block_lines[separator_index + 1 :]
-        if not SEPARATOR_RE.match(line)
-    ]
-    # Sub-header row rendered after the separator (see _markdown_table_rows).
-    if len(body_lines) >= 2 and len(header_rows) == 1:
-        first = parse_line(body_lines[0])
-        has_digits = re.search(r"\d", body_lines[0])
-        has_text = any(first)
-        is_single_char_noise = has_text and all(
-            len(cell) <= 1 for cell in first if cell
-        )
-        if not has_digits and has_text:
+    tables: list[tuple[list[list[str]], list[list[str]]]] = []
+    header_rows = [parse_line(line) for line in block_lines[: sep_indexes[0]]]
+    for n, sep_idx in enumerate(sep_indexes):
+        seg_end = sep_indexes[n + 1] if n + 1 < len(sep_indexes) else len(block_lines)
+        segment = block_lines[sep_idx + 1 : seg_end]
+
+        # Digit-free, non-empty lines just before the next separator belong to
+        # the next table (adjacent tables share no blank line).
+        next_header_rows: list[list[str]] = []
+        if n + 1 < len(sep_indexes):
+            take = 0
+            for line in reversed(segment):
+                if not is_text_line(line):
+                    break
+                take += 1
+            if take:
+                next_header_rows = [
+                    parse_line(line) for line in segment[len(segment) - take :]
+                ]
+                segment = segment[: len(segment) - take]
+
+        # Sub-header row rendered directly after the separator (e.g. كرتون/حبة
+        # under a spanning main heading): merge it into the current header.
+        if len(segment) >= 2 and len(header_rows) == 1 and is_text_line(segment[0]):
+            first = parse_line(segment[0])
+            # A row whose every non-empty cell is a single character is an
+            # OCR-mangled sub-header (e.g. كرتون/حبة reduced to ك/ح):
+            # drop it instead of merging, so the main headers carry over.
+            is_single_char_noise = all(len(cell) <= 1 for cell in first if cell)
             if not is_single_char_noise:
                 header_rows.append(first)
-            body_lines = body_lines[1:]
-    return header_rows, [parse_line(line) for line in body_lines]
+            segment = segment[1:]
+
+        # A text row immediately followed by a data row starts a new adjacent
+        # table: some layouts render the item table's header without a
+        # separator row, directly after the previous table's body.
+        body: list[list[str]] = []
+        i = 0
+        while i < len(segment):
+            if (
+                is_text_line(segment[i])
+                and i + 1 < len(segment)
+                and re.search(r"\d", segment[i + 1])
+            ):
+                if header_rows and body:
+                    tables.append((header_rows, body))
+                header_rows = [parse_line(segment[i])]
+                body = []
+                i += 1
+                continue
+            body.append(parse_line(segment[i]))
+            i += 1
+        if header_rows and body:
+            tables.append((header_rows, body))
+        header_rows = next_header_rows
+    return tables or None
 
 
 def canonicalize_table_columns(pages: list[dict]) -> None:
@@ -474,13 +548,13 @@ def canonicalize_table_columns(pages: list[dict]) -> None:
     for page in pages:
         lines = page["markdown"].splitlines()
         for start, end in _table_blocks(lines):
-            cells = _parse_table_block(lines[start : end + 1])
-            if not cells:
+            parsed_tables = _parse_table_block(lines[start : end + 1])
+            if not parsed_tables:
                 continue
-            header_rows, body_rows = cells
-            column_count = max(len(row) for row in header_rows)
-            names = _combine_header_rows(header_rows, column_count)
-            parsed.append((page, start, end, header_rows, body_rows, names))
+            for header_rows, body_rows in parsed_tables:
+                column_count = max(len(row) for row in header_rows)
+                names = _combine_header_rows(header_rows, column_count)
+                parsed.append((page, start, end, header_rows, body_rows, names))
 
     canonical: list[str] | None = None
     for _, _, _, _, _, names in parsed:
