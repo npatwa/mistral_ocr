@@ -79,6 +79,29 @@ customer_name,branch,customer_code,branch_code
 - The row with the most specific branch match wins; a row with an empty `branch` acts as a customer-level default (its `branch_code` may be empty).
 - If nothing matches, `internal_customer_code` / `branch_code` are left empty in the header CSV.
 
+## Column synonyms (`column_map.csv`)
+
+Each supplier prints its item-table headers differently. The app ships with built-in
+mappings for the layouts seen so far (Arabic and English). When a new supplier uses a
+header the app does not recognize, add it to **`column_map.csv`** in the project root
+instead of changing code:
+
+```csv
+header,output_name
+Line Total,total_amount
+Pack Qty,quantity
+```
+
+- `header` — the table header exactly as it appears in the transcription (Arabic or
+  English, case-insensitive; Arabic letter variants like أ/إ/آ and ة/ه are folded).
+- `output_name` — the internal column it feeds. The useful ones:
+  `barcode`, `item_code`, `description`, `case_quantity`, `piece_quantity`, `price`,
+  `total_amount`, `uom`, `serial_no`, `quantity`, `required_quantity`.
+- Lines starting with `#` are comments; entries in this file **override** the built-in
+  mappings.
+- The file is re-read automatically when it changes — no restart needed. A missing or
+  broken file is ignored and the built-in mappings keep working.
+
 ## API (curl examples)
 
 ```bash
