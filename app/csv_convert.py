@@ -343,12 +343,18 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 if match:
                     item["barcode"] = match[-1]
 
-            # A bare quantity column with no case/piece split: the store UOM
-            # rule decides whether it counts as pieces or cases.
+            # A bare quantity column with no case/piece split: the row's own
+            # UOM value decides first (CAR=<pack size> means cases, EA means
+            # pieces), then the store UOM rule, else cases.
             if not item["case_quantity"] and not item["piece_quantity"]:
                 generic = _pick(row, ["required_quantity", "quantity"])
                 if generic:
-                    if uom_rule == "pieces":
+                    uom_value = _pick(row, ["uom"]).lower()
+                    if "car=" in uom_value:
+                        item["case_quantity"] = generic
+                    elif re.search(r"\bea(ch)?\b", uom_value):
+                        item["piece_quantity"] = generic
+                    elif uom_rule == "pieces":
                         item["piece_quantity"] = generic
                     else:
                         item["case_quantity"] = generic
