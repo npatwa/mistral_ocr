@@ -117,6 +117,13 @@ ARABIC_COLUMN_MAP = {
     "net price": "price",
     "total value": "total",
     # English headers (MAF Retail style LPOs)
+    "barcode": "barcode",  # plain English header
+    "item code": "item_code",  # plain English header
+    "description": "description",  # plain English header
+    "required quantity": "required_quantity",  # plain English header
+    "ordered quantity": "required_quantity",  # plain English header
+    "purchase total": "purchase_total",  # plain English header
+    "sales total": "sales_total",  # plain English header
     "bar code": "barcode",
     "item description": "description",
     "supplier ref": "item_code",
@@ -1133,7 +1140,377 @@ def canonicalize_table_columns(pages: list[dict]) -> None:
         _reorder_table_block(page, start, end, header_rows, body_rows, names, canonical)
 
 
+# Internal column names treated as quantities when grafting an image-pass
+# read onto the PDF-pass table (see merge_missing_columns).
+_QUANTITY_COLUMN_NAMES = {
+    "quantity", "required_quantity",
+    "quantity_pieces", "required_quantity_pieces", "pieces",
+    "quantity_cartons", "required_quantity_cartons",
+    "cartons", "cases", "cartons_count",
+}
+_PIECES_COLUMN_NAMES = {"quantity_pieces", "required_quantity_pieces", "pieces"}
+_CARTON_COLUMN_NAMES = {
+    "quantity_cartons", "required_quantity_cartons",
+    "cartons", "cases", "cartons_count",
+}
+# Sell-side columns used to cross-validate which quantity a grafted column
+# really holds: unit sell price and line sell total.
+_SELL_PRICE_COLUMN_NAMES = {"selling_price", "base_selling_price", "price", "unit_price"}
+# Pack-size columns: on the scanned co-op layouts the pack sits in the
+# unit/limit column (e.g. الوحدة = 96 pieces per carton).
+_PACK_COLUMN_NAMES = {"uom", "limit"}
+
+
+def _table_row_keys(names: list[str], body_rows: list[list[str]]) -> list[tuple[str, str]]:
+    """(barcode, item_code) digits-only identity per body row."""
+    barcode_idx = next((i for i, n in enumerate(names) if n == "barcode"), None)
+    code_idx = next((i for i, n in enumerate(names) if n == "item_code"), None)
+
+    def digits(text: str) -> str:
+        return re.sub(r"\D", "", text or "")
+
+    keys: list[tuple[str, str]] = []
+    for cells in body_rows:
+        barcode = (
+            digits(cells[barcode_idx])
+            if barcode_idx is not None and barcode_idx < len(cells)
+            else ""
+        )
+        code = (
+            digits(cells[code_idx])
+            if code_idx is not None and code_idx < len(cells)
+            else ""
+        )
+        keys.append((barcode, code))
+    return keys
+
+
+def _rebuild_table_lines(
+    header_rows: list[list[str]], body_rows: list[list[str]]
+) -> list[str]:
+    """Render parsed header/body rows back as markdown table lines."""
+
+    def fmt(row: list[str]) -> str:
+        return "| " + " | ".join(row) + " |"
+
+    count = max(len(row) for row in list(header_rows) + list(body_rows))
+    lines = [fmt(row) for row in header_rows]
+    lines.append("| " + " | ".join(["---"] * count) + " |")
+    lines.extend(fmt(row) for row in body_rows)
+    return lines
+
+
+def merge_missing_columns(original_markdown: str, image_markdown: str) -> str | None:
+    """Graft quantity columns from an image-pass read onto the PDF-pass table.
+
+    When the PDF pass reads a page's item table cleanly but loses a whole
+    column group (scanned co-op orders drop الكميات المطلوبة), the image
+    retry recovers the numbers but garbles the Arabic descriptions and
+    shifts the trailing money columns, so replacing the page wholesale
+    trades text quality for quantities. Instead, match the two tables row
+    by row on barcode / item code and append only the quantity columns the
+    original lacks, keeping the original's text, prices and totals.
+
+    The image pass can also mislabel the quantity columns (sub-header row
+    shifted, so piece values sit under a carton heading, or a bare generic
+    quantity column). Grafted labels are therefore cross-checked with the
+    row's own sell math: unit sell price × pieces = line sell total, and
+    carton counts satisfy total = price × (pieces + cartons × pack), with
+    the pack size read from the unit/limit column. When the evidence says a
+    column holds pieces (or cartons) rather than what its label claims, the
+    grafted heading is corrected before the merge.
+
+    Returns the merged markdown, or None when no confident merge exists
+    (the caller then falls back to whole-page replacement).
+    """
+
+    def collect(markdown: str):
+        lines = markdown.splitlines()
+        tables = []
+        for start, end in _table_blocks(lines):
+            parsed = []
+            for header_rows, body_rows in (
+                _parse_table_block(lines[start : end + 1]) or []
+            ):
+                if not header_rows or not body_rows:
+                    continue
+                column_count = max(len(row) for row in header_rows)
+                names = _combine_header_rows(header_rows, column_count)
+                parsed.append((header_rows, body_rows, names))
+            if parsed:
+                tables.append((start, end, parsed))
+        return tables
+
+    try:
+        def qname(n: str) -> str:
+            """Normalized quantity-column name (dedupe suffix stripped)."""
+            return re.sub(r"_\d+$", "", n or "").strip().lower()
+
+        orig_tables = collect(original_markdown)
+        img_tables = collect(image_markdown)
+        if not orig_tables or not img_tables:
+            return None
+
+        # Base table: the original table that identifies its rows by
+        # barcode / item code, preferring the one with the most rows.
+        base_entry = None
+        base_table = None
+        for entry in orig_tables:
+            for table in entry[2]:
+                if not any(n in ("barcode", "item_code") for n in table[2]):
+                    continue
+                if base_table is None or len(table[1]) > len(base_table[1]):
+                    base_entry = entry
+                    base_table = table
+        if base_table is None or base_entry is None:
+            return None
+        base_header, base_body, base_names = base_table
+        base_column_count = max(len(row) for row in base_header)
+        base_keys = _table_row_keys(base_names, base_body)
+
+        # Donor: the image-pass table matching the most base rows while
+        # carrying quantity columns the base lacks.
+        best = None
+        for _, _, parsed in img_tables:
+            for donor_header, donor_body, donor_names in parsed:
+                if not any(qname(n) in _QUANTITY_COLUMN_NAMES for n in donor_names):
+                    continue
+                missing = [
+                    i
+                    for i, n in enumerate(donor_names)
+                    if qname(n) in _QUANTITY_COLUMN_NAMES and n not in base_names
+                ]
+                if not missing:
+                    continue
+                donor_keys = _table_row_keys(donor_names, donor_body)
+                index: dict[tuple[str, str], int] = {}
+                for i, (b, c) in enumerate(donor_keys):
+                    if b:
+                        index.setdefault(("b", b), i)
+                    if c:
+                        index.setdefault(("c", c), i)
+                match_of: list = []
+                matches = 0
+                for b, c in base_keys:
+                    di = index.get(("b", b)) if b else None
+                    if di is None and c:
+                        di = index.get(("c", c))
+                    match_of.append(di)
+                    if di is not None:
+                        matches += 1
+                if best is None or matches > best[0]:
+                    best = (matches, missing, donor_header, donor_body, donor_names, match_of)
+        if best is None:
+            return None
+        matches, missing, donor_header, donor_body, donor_names, match_of = best
+        if matches < 2 or matches < 0.5 * len(base_body):
+            return None
+
+        aligned = None
+        if len(donor_header) >= 2:
+            aligned = _align_sub_header(donor_header[0], donor_header[1])
+
+        # Sell-math evidence per matched row: (grafted column values, implied
+        # pieces = line sell total / unit sell price, pack size).
+        price_idxs = [i for i, n in enumerate(base_names) if n in _SELL_PRICE_COLUMN_NAMES]
+        sales_idx = next((i for i, n in enumerate(base_names) if n == "sales_total"), None)
+        pack_idxs = [i for i, n in enumerate(base_names) if n in _PACK_COLUMN_NAMES]
+        evidence: list[tuple[dict, float, float | None]] = []
+        for bi, di in enumerate(match_of):
+            if di is None or sales_idx is None:
+                continue
+            base_row = base_body[bi]
+            if sales_idx >= len(base_row):
+                continue
+            total = _numeric_value(base_row[sales_idx])
+            price = None
+            for i in price_idxs:
+                if i < len(base_row):
+                    price = _numeric_value(base_row[i])
+                    if price:
+                        break
+            if not price or total is None or total <= 0:
+                continue
+            implied = total / price
+            if implied <= 0 or abs(implied - round(implied)) > 0.02:
+                continue
+            pack = None
+            for i in pack_idxs:
+                if i < len(base_row):
+                    pack = _numeric_value(base_row[i])
+                    if pack:
+                        break
+            donor_row = donor_body[di]
+            row_values = {
+                idx: (_numeric_value(donor_row[idx]) if idx < len(donor_row) else None)
+                for idx in missing
+            }
+            evidence.append((row_values, round(implied), pack))
+
+        # Graft specs: (donor column index, main header cell, sub header cell).
+        graft_specs: list[list] = []
+        for idx in missing:
+            main_cell = donor_header[0][idx] if idx < len(donor_header[0]) else ""
+            sub_cell = aligned[idx] if aligned and idx < len(aligned) else ""
+            graft_specs.append([idx, main_cell, sub_cell])
+
+        pieces_idx = next(
+            (i for i in missing if qname(donor_names[i]) in _PIECES_COLUMN_NAMES),
+            None,
+        )
+        cartons_idx = next(
+            (i for i in missing if qname(donor_names[i]) in _CARTON_COLUMN_NAMES),
+            None,
+        )
+        if pieces_idx is not None and cartons_idx is not None:
+            # Both labelled columns present: check whether their labels are
+            # exchanged (piece values under the carton heading and vice versa).
+            confirmed = swapped = 0
+            for row_values, implied, pack in evidence:
+                v_p = row_values.get(pieces_idx) or 0.0
+                v_c = row_values.get(cartons_idx) or 0.0
+                if v_p <= 0 and v_c <= 0:
+                    continue
+                if pack:
+                    if abs(implied - (v_p + v_c * pack)) <= 0.02 or (
+                        v_c == 0 and abs(implied - v_p) <= 0.02
+                    ):
+                        confirmed += 1
+                    if (v_p == 0 and abs(implied - v_c) <= 0.02) or (
+                        v_c == 0 and abs(implied - v_p * pack) <= 0.02
+                    ):
+                        swapped += 1
+                else:
+                    if v_c == 0 and abs(implied - v_p) <= 0.02:
+                        confirmed += 1
+                    if v_p == 0 and abs(implied - v_c) <= 0.02:
+                        swapped += 1
+            if swapped >= 2 and swapped > confirmed:
+                spec_p = next(s for s in graft_specs if s[0] == pieces_idx)
+                spec_c = next(s for s in graft_specs if s[0] == cartons_idx)
+                # Exchange only the sub-heading cells: the main group cell
+                # (e.g. الكميات المطلوبة) stays anchored to its own column so
+                # the carried-over heading keeps spanning the pair.
+                spec_p[2], spec_c[2] = spec_c[2], spec_p[2]
+        else:
+            # Generic columns (sub-headings lost in the image pass), or a
+            # single quantity column: use the sell math to decide whether
+            # each column holds pieces or cartons.
+            def _score(idx: int) -> int:
+                """pieces evidence minus carton evidence for one column."""
+                pieces_evidence = carton_evidence = 0
+                for row_values, implied, pack in evidence:
+                    v = row_values.get(idx) or 0.0
+                    if v <= 0:
+                        continue
+                    if abs(implied - v) <= 0.02:
+                        pieces_evidence += 1
+                    if pack and abs(implied - v * pack) <= 0.02:
+                        carton_evidence += 1
+                return pieces_evidence - carton_evidence
+
+            generic_idxs = [
+                i
+                for i in missing
+                if qname(donor_names[i]) in ("required_quantity", "quantity")
+            ]
+            if len(generic_idxs) == 2:
+                # The document's quantity group spans two sub-columns whose
+                # sub-headings (حبة | كرتون) were lost. Relabel the pair in
+                # layout order, oriented by the sell-math evidence.
+                first, second = sorted(generic_idxs)
+                if _score(first) >= _score(second):
+                    subs = ("حبة", "كرتون")
+                else:
+                    subs = ("كرتون", "حبة")
+                for idx, sub in zip((first, second), subs):
+                    spec = next(s for s in graft_specs if s[0] == idx)
+                    spec[2] = sub
+            for spec in graft_specs:
+                idx = spec[0]
+                if idx in generic_idxs:
+                    continue
+                if qname(donor_names[idx]) not in _QUANTITY_COLUMN_NAMES:
+                    continue
+                pieces_evidence = carton_evidence = 0
+                for row_values, implied, pack in evidence:
+                    v = row_values.get(idx) or 0.0
+                    if v <= 0:
+                        continue
+                    if abs(implied - v) <= 0.02:
+                        pieces_evidence += 1
+                    if pack and abs(implied - v * pack) <= 0.02:
+                        carton_evidence += 1
+                if pieces_evidence >= 2 and pieces_evidence > carton_evidence:
+                    spec[2] = "حبة"
+                elif carton_evidence >= 2 and carton_evidence > pieces_evidence:
+                    spec[2] = "كرتون"
+
+        new_header: list[list[str]] = []
+        for row in base_header:
+            new_header.append(list(row) + [""] * (base_column_count - len(row)))
+        grafted: list[int] = []
+        for spec in graft_specs:
+            idx = spec[0]
+            values = [
+                donor_body[di][idx] if idx < len(donor_body[di]) else ""
+                for di in match_of
+                if di is not None
+            ]
+            if not any((v or "").strip() for v in values):
+                continue
+            for r, row in enumerate(new_header):
+                if aligned is not None and r < 2 and len(donor_header) >= 2:
+                    cell = spec[1] if r == 0 else spec[2]
+                else:
+                    cell = spec[2] or spec[1]
+                row.append(cell)
+            grafted.append(idx)
+        if not grafted:
+            return None
+        new_width = base_column_count + len(grafted)
+        for row in new_header:
+            row.extend([""] * (new_width - len(row)))
+
+        new_body: list[list[str]] = []
+        hits = 0
+        for cells, di in zip(base_body, match_of):
+            row = list(cells) + [""] * (base_column_count - len(cells))
+            if di is None:
+                row.extend([""] * len(grafted))
+            else:
+                donor_row = donor_body[di]
+                values = [(donor_row[i] if i < len(donor_row) else "") for i in grafted]
+                if any((v or "").strip() for v in values):
+                    hits += 1
+                row.extend(values)
+            new_body.append(row)
+        if not hits:
+            return None
+
+        # Splice the rebuilt block back into the page.
+        start, end, block_tables = base_entry
+        lines = original_markdown.splitlines()
+        new_lines = list(lines[:start])
+        for table in block_tables:
+            if table is base_table:
+                new_lines.extend(_rebuild_table_lines(new_header, new_body))
+            else:
+                new_lines.extend(_rebuild_table_lines(table[0], table[1]))
+        new_lines.extend(lines[end + 1 :])
+        merged = "\n".join(new_lines)
+
+        before = _markdown_table_rows(original_markdown) or []
+        after = _markdown_table_rows(merged) or []
+        if len(after) < len(before):
+            return None
+        return merged
+    except Exception:
+        return None
+
+
 def _reorder_table_block(
+
     page: dict,
     start: int,
     end: int,
