@@ -42,6 +42,9 @@ ARABIC_COLUMN_MAP = {
     "رقم الصنف": "item_code",
     "رقم السله": "item_code",
     "رقم السلعة": "item_code",  # "item number" (سلعة/سلة OCR variants)
+    "رمز السلعة": "item_code",  # "item code" (13C117 co-op layout)
+    "رمز السله": "item_code",
+    "سعر شراء الوحدة": "price",  # unit purchase price
     "باركود": "barcode",
     "التاريخ": "date",
     "الملاحظات": "notes",
@@ -76,6 +79,7 @@ ARABIC_COLUMN_MAP = {
     "البنوكود": "barcode",
     "البركود": "barcode",  # OCR typo: missing alef
     "م": "serial_no",
+    "الرمز": "serial_no",  # co-op line-number column (Jahra 13C117)
     "اجمالي الشراء": "purchase_total",
     "ج. الشراء": "purchase_total",  # abbreviated "اجمالي الشراء"
     "اسم الصف": "description",  # item name (13C108 style layout)
@@ -366,8 +370,26 @@ ITEM_COLUMN_SOURCES = {
 }
 
 
+# A cell whose whole value is one of these tokens is the UOM column's
+# data cell, even when the scanned header labels are shifted or dropped.
+_UOM_WORD_RE = re.compile(
+    r"(?:كرتون|كراتين|كرتونة|حبة|قطعة|قطع|cartons?|cases?|pck\.?|pcs?\.?|pieces?|each)",
+    re.IGNORECASE,
+)
+
+
 def _has_digit(text: str) -> bool:
     return any(ch.isdigit() for ch in text)
+
+
+def _max_digit_run(text: str) -> int:
+    return max((len(run) for run in re.findall(r"\d+", text)), default=0)
+
+
+def _nonzero_amount(text: str) -> bool:
+    """True when the cell holds a number other than zero."""
+    value = (text or "").replace(",", "").strip()
+    return bool(re.fullmatch(r"\d+(?:\.\d+)?", value)) and float(value) != 0.0
 
 
 def _pick(row: dict[str, str], names: list[str]) -> str:
@@ -438,6 +460,60 @@ def transcription_to_csv(transcription: Transcription) -> str:
             for column, sources in ITEM_COLUMN_SOURCES.items():
                 item[column] = _pick(row, sources)
 
+            # Scanned co-op tables (Jahra 13C117) shift or drop header
+            # labels while the data cells keep the true layout
+            # [..., qty, كرتون, pack, description, item code, ...]. Anchor
+            # on the UOM word cell and read the quantity by adjacency: the
+            # numeric cell before it is the ordered carton count. Only fall
+            # back to adjacency when the row carries no usable الكمية
+            # (quantity) value — on some pages the pack size (الشد) sits
+            # right before the UOM cell while the ordered quantity is in a
+            # proper الكمية column, so blind adjacency would grab the pack
+            # size.
+            header_quantity = (
+                (row.get("quantity") or "").strip()
+                or (row.get("required_quantity") or "").strip()
+            )
+            keys = list(row.keys())
+            uom_idx = next(
+                (
+                    i
+                    for i, key in enumerate(keys)
+                    if _UOM_WORD_RE.fullmatch((row[key] or "").strip())
+                ),
+                None,
+            )
+            # 13C117 page-13 style rows: OCR split the unit-price cell, so
+            # every value from the pack column on sits one cell to the right
+            # of its header — the uom column holds the pack size, the
+            # quantity column the UOM word, the description column the
+            # quantity, the item-code column the description text and the
+            # line-number column the item code. Reassign those directly.
+            shifted_row = bool(
+                re.fullmatch(r"\d+(?:[.,]\d+)?", (row.get("uom") or "").strip())
+                and _UOM_WORD_RE.fullmatch((row.get("quantity") or "").strip())
+            )
+            if shifted_row:
+                match = re.match(r"\d+", (row.get("description") or "").strip())
+                if match and not item["piece_quantity"].strip():
+                    item["case_quantity"] = match.group(0)
+                if item["item_code"] and ARABIC_RE.search(item["item_code"]):
+                    item["description"] = item["item_code"]
+                    item["item_code"] = ""
+            if (
+                uom_idx is not None
+                and uom_idx > 0
+                and not shifted_row
+                and not re.fullmatch(r"\d+(?:[.,]\d+)?", header_quantity)
+            ):
+                left = (row[keys[uom_idx - 1]] or "").strip()
+                if re.fullmatch(r"\d+(?:[.,]\d+)?", left) and not item[
+                    "piece_quantity"
+                ].strip():
+                    current = item["case_quantity"].strip()
+                    if not re.fullmatch(r"\d+(?:[.,]\d+)?", current):
+                        item["case_quantity"] = left
+
             # Some layouts embed the item codes inside the description text.
             # Braced style (City Hypermarket): {item_code} {barcode} {reference}.
             if item["description"]:
@@ -467,6 +543,46 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 bracket = re.match(r"\s*\[([^\]]+)\]", item["description"])
                 if bracket and bracket.group(1).strip():
                     item["item_code"] = bracket.group(1).strip()
+            # When the header labels are shifted (13C117 page 1), the item
+            # code lands in an unnamed column. Any bare 6-8 digit cell that
+            # is not a money column is the supplier item code. Only run this
+            # on rows that carry actual item data — header tables such as
+            # "صدر بتاريخ | 3/25/2026" would otherwise turn the date into a
+            # fake item code.
+            _MONEY_KEYS = {
+                "purchase_total", "total_amount", "total", "sales_total",
+                "total_cost", "price", "unit_price", "selling_price",
+                "base_selling_price", "gross_total",
+            }
+            if not item["item_code"] and (
+                item["barcode"]
+                or _has_digit(
+                    item["case_quantity"]
+                    + item["piece_quantity"]
+                    + item["price"]
+                    + item["total_amount"]
+                )
+            ):
+                for key, value in row.items():
+                    if key.lower() in _MONEY_KEYS or key == "page":
+                        continue
+                    value = (value or "").strip()
+                    if re.fullmatch(r"\d{6,8}", value):
+                        item["item_code"] = value
+                        break
+            # Likewise the description can lose its label and end up in an
+            # arbitrary column; the longest text cell in the row is it.
+            if not item["description"]:
+                alpha_values = [
+                    (value or "").strip()
+                    for key, value in row.items()
+                    if key != "page"
+                    and value
+                    and re.search(r"[A-Za-z\u0600-\u06FF]", value)
+                    and not _UOM_WORD_RE.fullmatch(value.strip())
+                ]
+                if alpha_values:
+                    item["description"] = max(alpha_values, key=len)
 
             # Barcodes are always digits. A text blob in the barcode cell
             # (e.g. a footer note row inside the same table) is not an item.
@@ -553,6 +669,24 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 )
             )
             if not numeric:
+                continue
+            # Footer rows inside the item table ("amount in words", discount
+            # percentages, "المجموع" grand totals) describe the page, not an
+            # item: no barcode, no code-like item code and no non-zero
+            # quantity. A code-like item code is judged by its longest digit
+            # run — "0.000%" and Arabic percentage labels are not codes.
+            # Price/total are deliberately not identity: the words rows
+            # carry the page grand total.
+            if item["description"] and not (
+                _has_digit(item["barcode"])
+                or (
+                    _has_digit(item["item_code"])
+                    and not ARABIC_RE.search(item["item_code"])
+                    and _max_digit_run(item["item_code"]) >= 4
+                )
+                or _nonzero_amount(item["case_quantity"])
+                or _nonzero_amount(item["piece_quantity"])
+            ):
                 continue
             items_by_page.setdefault(page_number, []).append((item, serial))
 
