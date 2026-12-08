@@ -59,9 +59,17 @@ ARABIC_COLUMN_MAP = {
     "البنوك": "barcode",
     "عدد الكراتين": "cartons_count",
     "اسم الجمعية": "association_name",
+    # Under a multi-level header (e.g. الكمية spanning حبة | كرتون) these
+    # sub-headers combine into quantity_pieces / quantity_cartons, i.e. the
+    # piece and carton quantity columns.
     "قطع": "pieces",
+    "قطعة": "pieces",
     "حبة": "pieces",
+    "حبه": "pieces",  # plain ه variant
+    "حبات": "pieces",
     "كرتون": "cartons",
+    "كرتونة": "cartons",
+    "كرتونات": "cartons",
     "كراتين": "cartons",
     "خرائن": "cartons",
     "خزائن": "cartons",
