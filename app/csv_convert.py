@@ -112,6 +112,15 @@ ARABIC_COLUMN_MAP = {
     "unit cost": "unit_price",
     "total cost": "total_cost",
     "std unit": "uom",
+    # English headers (Drops General Trading style LPOs)
+    "seq": "serial_no",
+    "item no.": "item_code",
+    "display name": "description",
+    "unit": "uom",  # e.g. "Carton of 12" / "Each"
+    "ord. qty": "required_quantity",  # ordered quantity, counted in the UNIT column
+    "total ea": "quantity_pieces",  # total eaches = ORD. QTY x pack size
+    "unit price": "unit_price",
+    "net amt.": "total",
 }
 
 
@@ -420,20 +429,27 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 item["barcode"] = runs[0] if runs else ""
 
             # A bare quantity column with no case/piece split: the row's own
-            # UOM value decides first (CAR=<pack size> means cases, EA means
-            # pieces), then the store UOM rule, else cases.
-            if not item["case_quantity"] and not item["piece_quantity"]:
-                generic = _pick(row, ["required_quantity", "quantity"])
-                if generic:
-                    uom_value = _pick(row, ["uom"]).lower()
-                    if "car=" in uom_value:
+            # UOM value decides first (CAR=<pack size> or "Carton of N" means
+            # cases, EA means pieces), then the store UOM rule, else cases.
+            generic = _pick(row, ["required_quantity", "quantity"])
+            if generic:
+                uom_value = _pick(row, ["uom"]).lower()
+                uom_is_case = "car=" in uom_value or "carton" in uom_value or "case" in uom_value
+                uom_is_piece = bool(re.search(r"\bea(ch)?\b", uom_value))
+                if not item["case_quantity"] and not item["piece_quantity"]:
+                    if uom_is_case:
                         item["case_quantity"] = generic
-                    elif re.search(r"\bea(ch)?\b", uom_value):
+                    elif uom_is_piece:
                         item["piece_quantity"] = generic
                     elif uom_rule == "pieces":
                         item["piece_quantity"] = generic
                     else:
                         item["case_quantity"] = generic
+                elif not item["case_quantity"] and uom_is_case:
+                    # Pieces already known from a total-eaches column while
+                    # the ordered quantity is counted in cartons (Drops
+                    # "ORD. QTY" with UNIT "Carton of 12").
+                    item["case_quantity"] = generic
 
             serial = _pick(row, ["serial_no", "sr", "sr_no", "line"])
             # Some layouts put the item code in a generic "Item" column that
