@@ -100,6 +100,10 @@ class Transcription(BaseModel):
     annotation: DocumentAnnotation | None
     translations: dict | None = None
     created_at: str
+    # Set when only a page range of the source PDF was transcribed
+    # (1-based, inclusive). None when the whole document was processed.
+    page_start: int | None = None
+    page_end: int | None = None
 
 
 ALLOWED_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"}

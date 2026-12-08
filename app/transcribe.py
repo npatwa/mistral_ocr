@@ -163,6 +163,42 @@ def _retry_pages_as_images(
     return changed
 
 
+def slice_pdf_pages(
+    content: bytes, start: int, end: int
+) -> tuple[bytes, int, int, int] | None:
+    """Return a new PDF holding only pages start..end (1-based, inclusive).
+
+    Returns ``(sliced_bytes, first_page, last_page, original_page_count)``.
+    Returns ``None`` when pymupdf is unavailable or the input is not a PDF
+    (the caller should then transcribe the whole file). Raises ``ValueError``
+    when the requested range is empty or outside the document.
+    """
+    try:
+        import pymupdf
+    except ImportError:
+        return None
+    try:
+        doc = pymupdf.open(stream=content, filetype="pdf")
+    except Exception:
+        return None
+    try:
+        total = doc.page_count
+        first = max(1, start)
+        last = min(total, end)
+        if total < 1 or first > last:
+            raise ValueError(
+                f"Invalid page range {start}-{end} for a {total}-page document."
+            )
+        out = pymupdf.open()
+        try:
+            out.insert_pdf(doc, from_page=first - 1, to_page=last - 1)
+            return out.tobytes(), first, last, total
+        finally:
+            out.close()
+    finally:
+        doc.close()
+
+
 def transcribe_document(
     client: Mistral, file_name: str, content: bytes
 ) -> Transcription:

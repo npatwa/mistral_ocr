@@ -18,7 +18,158 @@ const transcriptionEl = document.getElementById("transcription");
 const annotationTable = document.getElementById("annotation-table");
 const downloadCsv = document.getElementById("download-csv");
 
+const viewerWrap = document.getElementById("viewer-wrap");
+const viewerPrev = document.getElementById("viewer-prev");
+const viewerNext = document.getElementById("viewer-next");
+const viewerPageLabel = document.getElementById("viewer-page");
+const viewerTotal = document.getElementById("viewer-total");
+const pdfCanvas = document.getElementById("pdf-canvas");
+const pageStartInput = document.getElementById("page-start");
+const pageEndInput = document.getElementById("page-end");
+const historyList = document.getElementById("history-list");
+const repeatModal = document.getElementById("repeat-modal");
+const repeatMessage = document.getElementById("repeat-message");
+const repeatAnywayBtn = document.getElementById("repeat-anyway");
+const repeatCancelBtn = document.getElementById("repeat-cancel");
+
 const messages = [];
+
+// --- PDF viewer (pdf.js) -------------------------------------------------
+if (window.pdfjsLib) {
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+}
+let pdfDoc = null;
+let viewerIndex = 1;
+let totalPdfPages = 0;
+
+async function renderViewerPage() {
+  if (!pdfDoc) return;
+  const page = await pdfDoc.getPage(viewerIndex);
+  const base = page.getViewport({ scale: 1 });
+  const available = (pdfCanvas.parentElement.clientWidth || 800) - 20;
+  const scale = Math.max(0.3, Math.min(2.5, available / base.width));
+  const viewport = page.getViewport({ scale });
+  pdfCanvas.width = Math.floor(viewport.width);
+  pdfCanvas.height = Math.floor(viewport.height);
+  await page.render({
+    canvasContext: pdfCanvas.getContext("2d"),
+    viewport,
+  }).promise;
+  viewerPageLabel.textContent = `Page ${viewerIndex} / ${totalPdfPages}`;
+  viewerPrev.disabled = viewerIndex <= 1;
+  viewerNext.disabled = viewerIndex >= totalPdfPages;
+}
+
+async function openViewer(file) {
+  pdfDoc = null;
+  viewerWrap.hidden = true;
+  totalPdfPages = 0;
+  if (!file || !/\.pdf$/i.test(file.name) || !window.pdfjsLib) return;
+  try {
+    const data = new Uint8Array(await file.arrayBuffer());
+    pdfDoc = await window.pdfjsLib.getDocument({ data }).promise;
+    totalPdfPages = pdfDoc.numPages;
+    viewerIndex = 1;
+    pageStartInput.max = totalPdfPages;
+    pageEndInput.max = totalPdfPages;
+    pageStartInput.value = 1;
+    pageEndInput.value = totalPdfPages;
+    viewerTotal.textContent = `(document has ${totalPdfPages} pages)`;
+    viewerWrap.hidden = false;
+    await renderViewerPage();
+  } catch (error) {
+    viewerPageLabel.textContent = "Preview unavailable for this file";
+    viewerWrap.hidden = false;
+  }
+}
+
+viewerPrev.addEventListener("click", async () => {
+  if (viewerIndex > 1) {
+    viewerIndex -= 1;
+    await renderViewerPage();
+  }
+});
+viewerNext.addEventListener("click", async () => {
+  if (viewerIndex < totalPdfPages) {
+    viewerIndex += 1;
+    await renderViewerPage();
+  }
+});
+
+// Clicking the page in the viewer selects that single page for transcription.
+pdfCanvas.addEventListener("click", () => {
+  if (!totalPdfPages) return;
+  pageStartInput.value = viewerIndex;
+  pageEndInput.value = viewerIndex;
+});
+
+// --- Transcription history + repeat warning ------------------------------
+let history = [];
+let repeatResolve = null;
+
+async function refreshHistory() {
+  try {
+    const response = await fetch("/api/history");
+    if (!response.ok) return;
+    const data = await response.json();
+    history = Array.isArray(data.history) ? data.history : [];
+    renderHistory();
+  } catch {
+    /* history is advisory only */
+  }
+}
+
+function renderHistory() {
+  historyList.innerHTML = "";
+  if (!history.length) {
+    const li = document.createElement("li");
+    li.textContent = "No transcriptions yet.";
+    historyList.appendChild(li);
+    return;
+  }
+  const recent = history.slice(-10).reverse();
+  recent.forEach((entry, i) => {
+    const li = document.createElement("li");
+    if (i === 0) li.className = "recent";
+    const pages =
+      entry.page_count > 1 && entry.page_start && entry.page_end
+        ? `pages ${entry.page_start}\u2013${entry.page_end}`
+        : `page ${entry.page_start ?? 1}`;
+    const when = (entry.transcribed_at || "").slice(0, 10);
+    li.textContent = `${entry.file_name} \u2014 ${pages} \u2014 ${when}`;
+    historyList.appendChild(li);
+  });
+}
+
+function overlappingHistory(fileName, start, end) {
+  return history.filter(
+    (entry) =>
+      entry.file_name === fileName &&
+      !(entry.page_end < start || entry.page_start > end)
+  );
+}
+
+function confirmRepeat(message) {
+  return new Promise((resolve) => {
+    repeatResolve = resolve;
+    repeatMessage.textContent = message;
+    repeatModal.hidden = false;
+  });
+}
+
+function settleRepeat(answer) {
+  repeatModal.hidden = true;
+  if (repeatResolve) {
+    repeatResolve(answer);
+    repeatResolve = null;
+  }
+}
+
+repeatAnywayBtn.addEventListener("click", () => settleRepeat(true));
+repeatCancelBtn.addEventListener("click", () => settleRepeat(false));
+
+refreshHistory();
 
 function showTab(tab) {
   const chatActive = tab === "chat";
@@ -85,8 +236,11 @@ drop.addEventListener("drop", (event) => {
   const files = event.dataTransfer?.files;
   if (files && files.length > 0) {
     fileInput.files = files;
+    openViewer(files[0]);
   }
 });
+
+fileInput.addEventListener("change", () => openViewer(fileInput.files?.[0]));
 
 function renderAnnotation(annotation) {
   annotationTable.innerHTML = "";
@@ -127,13 +281,38 @@ transcribeForm.addEventListener("submit", async (event) => {
   const file = fileInput.files?.[0];
   if (!file) return;
 
+  const isPdf = /\.pdf$/i.test(file.name);
+  const start = isPdf ? Math.max(1, parseInt(pageStartInput.value, 10) || 1) : 0;
+  const end = isPdf
+    ? Math.min(totalPdfPages || 1, parseInt(pageEndInput.value, 10) || totalPdfPages || 1)
+    : 0;
+
+  const overlaps = overlappingHistory(file.name, start || 1, end || start || 1);
+  if (overlaps.length) {
+    const lines = overlaps
+      .slice(-3)
+      .map(
+        (entry) =>
+          `\u2022 ${entry.file_name}, pages ${entry.page_start}\u2013${entry.page_end} on ${(entry.transcribed_at || "").slice(0, 10)}`
+      );
+    const answer = await confirmRepeat(lines.join("\n"));
+    if (!answer) {
+      statusEl.textContent = "Cancelled \u2014 nothing was transcribed again.";
+      return;
+    }
+  }
+
   transcribeBtn.disabled = true;
-  statusEl.textContent = `Uploading and transcribing "${file.name}"… this can take a moment.`;
+  const partial = isPdf && totalPdfPages ? start > 1 || end < totalPdfPages : false;
+  const rangeText = partial ? ` (pages ${start}\u2013${end})` : "";
+  statusEl.textContent = `Uploading and transcribing "${file.name}"${rangeText}\u2026 this can take a moment.`;
   result.hidden = true;
 
   try {
     const body = new FormData();
     body.append("file", file);
+    if (isPdf && start) body.append("page_start", String(start));
+    if (isPdf && end) body.append("page_end", String(end));
     const response = await fetch("/api/transcribe", { method: "POST", body });
     const data = await response.json();
     if (!response.ok) {
@@ -141,14 +320,18 @@ transcribeForm.addEventListener("submit", async (event) => {
       throw new Error(detail || "Transcription failed");
     }
 
+    const offset = data.page_start ? data.page_start - 1 : 0;
     transcriptionEl.textContent = data.pages
-      .map((page) => `--- Page ${page.index + 1} ---\n${page.markdown}`)
+      .map((page) => `--- Page ${page.index + 1 + offset} ---\n${page.markdown}`)
       .join("\n\n");
     renderAnnotation(data.annotation);
     downloadCsv.href = `/api/transcriptions/${encodeURIComponent(data.id)}/download`;
     downloadCsvHeaderFooter.href = `/api/transcriptions/${encodeURIComponent(data.id)}/download?part=summary`;
-    statusEl.textContent = `Done: ${data.pageCount} page(s) transcribed.`;
+    statusEl.textContent = data.page_start
+      ? `Done: pages ${data.page_start}\u2013${data.page_end} (${data.page_count} page(s)) transcribed.`
+      : `Done: ${data.page_count} page(s) transcribed.`;
     result.hidden = false;
+    refreshHistory();
   } catch (error) {
     statusEl.textContent = `Error: ${error.message}`;
   } finally {
