@@ -96,6 +96,13 @@ ARABIC_COLUMN_MAP = {
     "article description": "description",
     "net price": "price",
     "total value": "total",
+    # English headers (MAF Retail style LPOs)
+    "bar code": "barcode",
+    "item description": "description",
+    "supplier ref": "item_code",
+    "qty uc": "pieces",  # UC = consumer units, i.e. pieces
+    "f.pri b. tax": "price",
+    "total b. tax": "total",
 }
 
 
@@ -359,9 +366,8 @@ def transcription_to_csv(transcription: Transcription) -> str:
                     row[column] = english
 
     uom_rule = _matching_uom(transcription)
-    items: list[dict[str, str]] = []
+    items_by_page: dict[str, list[tuple[dict[str, str], str]]] = {}
     for page_number in sorted({row.get("page", "") for row in rows}, key=_page_sort_key):
-        line_no = 0
         for row in rows:
             if row.get("page", "") != page_number:
                 continue
@@ -394,6 +400,11 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 if match:
                     item["barcode"] = match[-1]
 
+            # Barcodes are always digits. A text blob in the barcode cell
+            # (e.g. a footer note row inside the same table) is not an item.
+            if item["barcode"] and re.search(r"[A-Za-z\u0600-\u06FF]", item["barcode"]):
+                item["barcode"] = ""
+
             # A bare quantity column with no case/piece split: the row's own
             # UOM value decides first (CAR=<pack size> means cases, EA means
             # pieces), then the store UOM rule, else cases.
@@ -411,11 +422,6 @@ def transcription_to_csv(transcription: Transcription) -> str:
                         item["case_quantity"] = generic
 
             serial = _pick(row, ["serial_no", "sr", "sr_no", "line"])
-            if serial.isdigit():
-                line = serial
-            else:
-                line_no += 1
-                line = str(line_no)
 
             # Keep only real item rows: drop footer totals tables, notes
             # tables and section headers. Those junk rows never carry a
@@ -436,7 +442,19 @@ def transcription_to_csv(transcription: Transcription) -> str:
             )
             if not numeric:
                 continue
-            item["line"] = line
+            items_by_page.setdefault(page_number, []).append((item, serial))
+
+    # Line numbers are assigned over kept rows only, so dropped junk rows
+    # (page headers, notes) do not shift the numbering.
+    items: list[dict[str, str]] = []
+    for page_number, page_items in items_by_page.items():
+        line_no = 0
+        for item, serial in page_items:
+            if serial.isdigit():
+                item["line"] = serial
+            else:
+                line_no += 1
+                item["line"] = str(line_no)
             items.append(item)
 
     buffer = io.StringIO()
