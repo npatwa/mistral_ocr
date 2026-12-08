@@ -121,6 +121,12 @@ ARABIC_COLUMN_MAP = {
     "total ea": "quantity_pieces",  # total eaches = ORD. QTY x pack size
     "unit price": "unit_price",
     "net amt.": "total",
+    # English headers (Grand Hypermarket style LPOs)
+    "sl": "serial_no",
+    "art code": "item_code",  # the customer's own article code
+    "order qty": "required_quantity",  # counted in the UOM column (PCK = case)
+    "net cost": "price",
+    "net value": "total",
 }
 
 
@@ -429,13 +435,19 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 item["barcode"] = runs[0] if runs else ""
 
             # A bare quantity column with no case/piece split: the row's own
-            # UOM value decides first (CAR=<pack size> or "Carton of N" means
-            # cases, EA means pieces), then the store UOM rule, else cases.
+            # UOM value decides first (CAR=<pack size>, "Carton of N", PCK or
+            # Case means cases, EA/Piece means pieces), then the store UOM
+            # rule, else cases.
             generic = _pick(row, ["required_quantity", "quantity"])
             if generic:
                 uom_value = _pick(row, ["uom"]).lower()
-                uom_is_case = "car=" in uom_value or "carton" in uom_value or "case" in uom_value
-                uom_is_piece = bool(re.search(r"\bea(ch)?\b", uom_value))
+                uom_is_case = (
+                    "car=" in uom_value
+                    or "carton" in uom_value
+                    or "case" in uom_value
+                    or bool(re.search(r"\bpck\b", uom_value))
+                )
+                uom_is_piece = bool(re.search(r"\bea(ch)?\b|\bpiece\b", uom_value))
                 if not item["case_quantity"] and not item["piece_quantity"]:
                     if uom_is_case:
                         item["case_quantity"] = generic
