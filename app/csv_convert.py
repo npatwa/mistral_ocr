@@ -103,6 +103,15 @@ ARABIC_COLUMN_MAP = {
     "qty uc": "pieces",  # UC = consumer units, i.e. pieces
     "f.pri b. tax": "price",
     "total b. tax": "total",
+    # English headers (Sultan Center / TSC style purchase orders)
+    "seq#": "serial_no",
+    "barcode / mfg #": "barcode",
+    "item desc": "description",
+    "unit quantity": "quantity_pieces",  # total units; Case Qty = Unit Quantity / Case Size
+    "case qty": "quantity_cartons",
+    "unit cost": "unit_price",
+    "total cost": "total_cost",
+    "std unit": "uom",
 }
 
 
@@ -404,6 +413,11 @@ def transcription_to_csv(transcription: Transcription) -> str:
             # (e.g. a footer note row inside the same table) is not an item.
             if item["barcode"] and re.search(r"[A-Za-z\u0600-\u06FF]", item["barcode"]):
                 item["barcode"] = ""
+            # Some layouts suffix the barcode with a qualifier
+            # (e.g. TSC "6281006874183/40"); keep only the 12-14 digit EAN.
+            if item["barcode"] and not item["barcode"].isdigit():
+                runs = re.findall(r"\d{12,14}", item["barcode"])
+                item["barcode"] = runs[0] if runs else ""
 
             # A bare quantity column with no case/piece split: the row's own
             # UOM value decides first (CAR=<pack size> means cases, EA means
@@ -422,6 +436,15 @@ def transcription_to_csv(transcription: Transcription) -> str:
                         item["case_quantity"] = generic
 
             serial = _pick(row, ["serial_no", "sr", "sr_no", "line"])
+            # Some layouts put the item code in a generic "Item" column that
+            # maps to serial_no (or serial_no_2 when Seq# already took that
+            # name). A long digit-only "serial" is really an item code, not
+            # a line number.
+            if not item["item_code"]:
+                for candidate in (serial, _pick(row, ["serial_no_2"]), _pick(row, ["serial_no_3"])):
+                    if candidate.isdigit() and len(candidate) >= 6:
+                        item["item_code"] = candidate
+                        break
 
             # Keep only real item rows: drop footer totals tables, notes
             # tables and section headers. Those junk rows never carry a
@@ -450,7 +473,7 @@ def transcription_to_csv(transcription: Transcription) -> str:
     for page_number, page_items in items_by_page.items():
         line_no = 0
         for item, serial in page_items:
-            if serial.isdigit():
+            if serial.isdigit() and len(serial) <= 4:
                 item["line"] = serial
             else:
                 line_no += 1
