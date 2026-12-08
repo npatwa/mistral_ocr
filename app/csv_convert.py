@@ -39,7 +39,8 @@ ARABIC_COLUMN_MAP = {
     "وحدة القياس": "uom",
     "كود الصنف": "item_code",
     "رقم الصنف": "item_code",
-    "رقم السله": "item_code",  # "item number" (سلعة/سلة OCR variants)
+    "رقم السله": "item_code",
+    "رقم السلعة": "item_code",  # "item number" (سلعة/سلة OCR variants)
     "باركود": "barcode",
     "التاريخ": "date",
     "الملاحظات": "notes",
@@ -75,6 +76,10 @@ ARABIC_COLUMN_MAP = {
     "البركود": "barcode",  # OCR typo: missing alef
     "م": "serial_no",
     "اجمالي الشراء": "purchase_total",
+    "ج. الشراء": "purchase_total",  # abbreviated "اجمالي الشراء"
+    "اسم الصف": "description",  # item name (13C108 style layout)
+    "رقم الصف": "item_code",  # item number
+    "تكلفه": "price",  # unit cost = the price paid per carton
     "اجمالي بيع": "sales_total",
     "اجمالي تكلفة": "total_cost",
     "اجمالي التكلفة": "total_cost",  # with definite article
@@ -219,6 +224,10 @@ def _map_column_name(name: str) -> str:
         mapped = lookup(stripped)
         if mapped:
             return mapped
+    # OCR often garbles this supplier's item-number header while keeping the
+    # prefix (رقم السله / رقم السلعه / رقم السعه), so accept any variant.
+    if key.startswith("رقم الس"):
+        return "item_code"
     return normalized
 
 
@@ -393,6 +402,30 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 if column in row and isinstance(english, str) and english.strip():
                     row[column] = english
 
+    # Some Arabic suppliers print the barcode on a continuation row
+    # beneath the item row (13C108 style): only the description column
+    # is filled, with the bare EAN. Fold it into the item above it.
+    # (Done after translations so their row indices stay aligned.)
+    merged: list[dict[str, str]] = []
+    for row in rows:
+        desc = (row.get("description") or "").strip()
+        other_values = [
+            value for key, value in row.items()
+            if key.lower() not in ("description", "page") and (value or "").strip()
+        ]
+        if (
+            desc.isdigit()
+            and 12 <= len(desc) <= 14
+            and not other_values
+            and merged
+        ):
+            previous = merged[-1]
+            if not (previous.get("barcode") or "").strip():
+                previous["barcode"] = desc
+            continue
+        merged.append(row)
+    rows = merged
+
     uom_rule = _matching_uom(transcription)
     items_by_page: dict[str, list[tuple[dict[str, str], str]]] = {}
     for page_number in sorted({row.get("page", "") for row in rows}, key=_page_sort_key):
@@ -471,6 +504,7 @@ def transcription_to_csv(transcription: Transcription) -> str:
                     "car=" in uom_value
                     or "carton" in uom_value
                     or "case" in uom_value
+                    or "كرتون" in uom_value
                     or bool(re.search(r"\bpck\b", uom_value))
                 )
                 uom_is_piece = bool(re.search(r"\bea(ch)?\b|\bpiece\b|\bpcs\b", uom_value))
