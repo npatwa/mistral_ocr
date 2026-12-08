@@ -37,6 +37,7 @@ ARABIC_COLUMN_MAP = {
     "المجموع": "total",
     "الوحدة": "uom",
     "وحدة القياس": "uom",
+    "كود": "item_code",
     "كود الصنف": "item_code",
     "رقم الصنف": "item_code",
     "رقم السله": "item_code",  # "item number" (سلعة/سلة OCR variants)
