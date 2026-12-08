@@ -127,6 +127,10 @@ ARABIC_COLUMN_MAP = {
     "order qty": "required_quantity",  # counted in the UOM column (PCK = case)
     "net cost": "price",
     "net value": "total",
+    # English headers (Kabayan Hypermarket style purchase orders)
+    "sr.no.": "serial_no",
+    "qty": "quantity",
+    "amount": "total",
 }
 
 
@@ -423,6 +427,12 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 match = re.findall(r"\d{12,14}", item["description"])
                 if match:
                     item["barcode"] = match[-1]
+            # Bracketed style (Kabayan): the article code prefixes the
+            # description text, e.g. "[AB000119] V P JELLY PURE ORG 250 ML".
+            if not item["item_code"] and item["description"]:
+                bracket = re.match(r"\s*\[([^\]]+)\]", item["description"])
+                if bracket and bracket.group(1).strip():
+                    item["item_code"] = bracket.group(1).strip()
 
             # Barcodes are always digits. A text blob in the barcode cell
             # (e.g. a footer note row inside the same table) is not an item.
@@ -433,21 +443,37 @@ def transcription_to_csv(transcription: Transcription) -> str:
             if item["barcode"] and not item["barcode"].isdigit():
                 runs = re.findall(r"\d{12,14}", item["barcode"])
                 item["barcode"] = runs[0] if runs else ""
+            # Money cells may carry a currency marker inside the value
+            # (Kabayan "21.384 د.ك"); keep only the number itself.
+            for money_field in ("price", "total_amount"):
+                value = item[money_field]
+                if value:
+                    number = re.search(r"\d+(?:[.,]\d+)*", value)
+                    if number:
+                        item[money_field] = number.group(0)
 
             # A bare quantity column with no case/piece split: the row's own
             # UOM value decides first (CAR=<pack size>, "Carton of N", PCK or
             # Case means cases, EA/Piece means pieces), then the store UOM
             # rule, else cases.
             generic = _pick(row, ["required_quantity", "quantity"])
+            uom_value = _pick(row, ["uom"]).lower()
+            if generic and not uom_value:
+                # Some layouts print the quantity and its UOM in the same
+                # cell on adjacent lines (Kabayan "24.000 PCS"): split the
+                # trailing UOM off and use it for the case/piece decision.
+                combined = re.match(r"\s*([\d.,]+)\s*([A-Za-z\u0600-\u06FF].*)", generic, re.S)
+                if combined:
+                    generic = combined.group(1).strip().rstrip(",")
+                    uom_value = combined.group(2).strip().lower()
             if generic:
-                uom_value = _pick(row, ["uom"]).lower()
                 uom_is_case = (
                     "car=" in uom_value
                     or "carton" in uom_value
                     or "case" in uom_value
                     or bool(re.search(r"\bpck\b", uom_value))
                 )
-                uom_is_piece = bool(re.search(r"\bea(ch)?\b|\bpiece\b", uom_value))
+                uom_is_piece = bool(re.search(r"\bea(ch)?\b|\bpiece\b|\bpcs\b", uom_value))
                 if not item["case_quantity"] and not item["piece_quantity"]:
                     if uom_is_case:
                         item["case_quantity"] = generic
