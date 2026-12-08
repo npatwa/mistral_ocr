@@ -45,6 +45,7 @@ ARABIC_COLUMN_MAP = {
     "رمز السلعة": "item_code",  # "item code" (13C117 co-op layout)
     "رمز السله": "item_code",
     "سعر شراء الوحدة": "price",  # unit purchase price
+    "سعر الشراء": "price",  # unit purchase price (Jabriya 13C142 layout)
     "باركود": "barcode",
     "التاريخ": "date",
     "الملاحظات": "notes",
@@ -86,6 +87,7 @@ ARABIC_COLUMN_MAP = {
     "رقم الصف": "item_code",  # item number
     "تكلفه": "price",  # unit cost = the price paid per carton
     "اجمالي بيع": "sales_total",
+    "اجمالي البيع": "sales_total",  # with definite article (Jabriya 13C142)
     "اجمالي تكلفة": "total_cost",
     "اجمالي التكلفة": "total_cost",  # with definite article
     "فروق الأسعار": "price_differences",
@@ -392,6 +394,63 @@ def _nonzero_amount(text: str) -> bool:
     return bool(re.fullmatch(r"\d+(?:\.\d+)?", value)) and float(value) != 0.0
 
 
+def _numeric_value(text: str) -> float | None:
+    """The cell's number as a float, or None when it is not purely numeric."""
+    value = (text or "").replace(",", "").strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", value):
+        return float(value)
+    return None
+
+
+def _sell_math_quantity(
+    row: dict[str, str], keys: list[str], uom_idx: int | None
+) -> float | None:
+    """Ordered cartons implied by the sell side of the line.
+
+    pieces = sell total / unit sell price, then cartons = pieces / pack.
+    Returns None unless both divisions land on near-integers — garbled cells
+    almost never do. The sell total can sit under a garbled header that still
+    contains بيع (Jabriya 13C142 "سعر بيع البية" holding the line sell
+    total), and on reversed layouts the unit sell price is the cell right
+    before it (ت_2). The pack size is the numeric cell before the UOM word.
+    """
+    totals: list[tuple[int, float]] = []
+    prices: list[float] = []
+    for idx, key in enumerate(keys):
+        if key == "page":
+            continue
+        number = _numeric_value(row[key])
+        if not number:
+            continue
+        if key == "sales_total" or "بيع" in key:
+            totals.append((idx, number))
+            if "سعر" in key:
+                prices.append(number)
+    if not totals:
+        return None
+    pack_num = None
+    if uom_idx is not None and uom_idx > 0:
+        pack_num = _numeric_value(row[keys[uom_idx - 1]])
+    if not pack_num:
+        return None
+    for t_idx, t_num in totals:
+        candidates = list(prices)
+        if t_idx > 0:
+            before = _numeric_value(row[keys[t_idx - 1]])
+            if before:
+                candidates.append(before)
+        for p_num in candidates:
+            if p_num == t_num:
+                continue
+            pieces = t_num / p_num
+            if pieces <= 0 or abs(pieces - round(pieces)) > 0.02:
+                continue
+            qty = pieces / pack_num
+            if qty > 0 and abs(qty - round(qty)) <= 0.02:
+                return float(round(qty))
+    return None
+
+
 def _pick(row: dict[str, str], names: list[str]) -> str:
     """First non-empty value in row among the candidate column names."""
     lowered = {key.lower(): (value or "").strip() for key, value in row.items()}
@@ -457,6 +516,7 @@ def transcription_to_csv(transcription: Transcription) -> str:
                 continue
             item = {column: "" for column in ITEM_COLUMNS}
             item["page"] = page_number
+            line_hint = ""
             for column, sources in ITEM_COLUMN_SOURCES.items():
                 item[column] = _pick(row, sources)
 
@@ -549,12 +609,20 @@ def transcription_to_csv(transcription: Transcription) -> str:
             # on rows that carry actual item data — header tables such as
             # "صدر بتاريخ | 3/25/2026" would otherwise turn the date into a
             # fake item code.
+            # Jabriya 13C142 variant: the OCR shifts the trailing columns so
+            # the line number (1-20) lands in the item-code column while the
+            # real 6-8 digit code sits in a neighboring column. A short
+            # digit-only "item code" is a line number, so the scan runs for
+            # those too and the line number is kept for the line column.
             _MONEY_KEYS = {
                 "purchase_total", "total_amount", "total", "sales_total",
                 "total_cost", "price", "unit_price", "selling_price",
                 "base_selling_price", "gross_total",
             }
-            if not item["item_code"] and (
+            item_code_is_line = bool(
+                item["item_code"].isdigit() and len(item["item_code"]) <= 4
+            )
+            if (not item["item_code"] or item_code_is_line) and (
                 item["barcode"]
                 or _has_digit(
                     item["case_quantity"]
@@ -568,7 +636,10 @@ def transcription_to_csv(transcription: Transcription) -> str:
                         continue
                     value = (value or "").strip()
                     if re.fullmatch(r"\d{6,8}", value):
+                        if item_code_is_line:
+                            line_hint = item["item_code"]
                         item["item_code"] = value
+                        break
                         break
             # Likewise the description can lose its label and end up in an
             # arbitrary column; the longest text cell in the row is it.
@@ -640,7 +711,104 @@ def transcription_to_csv(transcription: Transcription) -> str:
                     # "ORD. QTY" with UNIT "Carton of 12").
                     item["case_quantity"] = generic
 
+            # Jabriya co-op orders (13C142): OCR shifts the ordered quantity
+            # into a stock/balance (الرصيد) column while the quantity column
+            # keeps the UOM word or the pack size, so the picked case
+            # quantity is zero or a pack size. A purchase line is
+            # self-checking: unit price × quantity = line total, so the
+            # ordered quantity is definitionally total ÷ unit price — but
+            # only when the ratio is a near-integer (a garbled price almost
+            # always yields a non-integer, e.g. the Jahra layout's picked
+            # price of 680 with total 218.400). When the math is unusable
+            # (garbled price/total) and the quantity column holds no
+            # number, fall back to the last non-zero الرصيد cell — on these
+            # layouts that is where the ordered cartons hide.
+            row_has_uom_word = uom_idx is not None or any(
+                _UOM_WORD_RE.fullmatch((value or "").strip())
+                for value in row.values()
+            )
+            price_num = _numeric_value(item["price"])
+            total_num = _numeric_value(item["total_amount"])
+            expected_qty = (
+                total_num / price_num
+                if row_has_uom_word and price_num and total_num
+                else None
+            )
+            current_qty = _numeric_value(item["case_quantity"])
+            qty_confirmed = bool(
+                expected_qty is not None
+                and current_qty is not None
+                and abs(current_qty - expected_qty) <= 0.02
+            )
+            if not qty_confirmed and row_has_uom_word:
+                # Cross-validate before touching the quantity. The purchase
+                # ratio (total ÷ price) is only evidence when it is a
+                # near-integer, and even then a garbled price can produce a
+                # clean-looking ratio (Jahra 13C117: price 9.0, total
+                # 29160.0, ratio 3240 while the row's quantity and the sell
+                # math both say 3). Sell math (pieces = sell total ÷ unit
+                # sell price, ÷ pack) is only evidence when a balance cell
+                # or the ratio backs it, because pack columns mean different
+                # things per supplier. A lone uncorroborated signal never
+                # overrides the row's own quantity.
+                sell_qty = _sell_math_quantity(row, keys, uom_idx)
+                balance_numbers = [
+                    _numeric_value((value or "").replace(",", "").strip())
+                    for key, value in row.items()
+                    if key.startswith("الرصيد") and _nonzero_amount(value)
+                ]
+                balance_numbers = [n for n in balance_numbers if n is not None]
+                near_integer_expected = bool(
+                    expected_qty is not None
+                    and abs(expected_qty - round(expected_qty)) <= 0.02
+                    and round(expected_qty) > 0
+                )
+                if near_integer_expected:
+                    target = float(round(expected_qty))
+                    current_ok = bool(
+                        current_qty is not None
+                        and abs(current_qty - target) <= 0.02
+                    )
+                    if not current_ok:
+                        sell_backs = bool(
+                            sell_qty is not None
+                            and abs(sell_qty - target) <= 0.02
+                        )
+                        balance_backs = any(
+                            abs(n - target) <= 0.02 for n in balance_numbers
+                        )
+                        if sell_backs or balance_backs:
+                            # Ratio corroborated by an independent signal.
+                            item["case_quantity"] = str(round(target))
+                        elif sell_qty is not None and any(
+                            abs(n - sell_qty) <= 0.02 for n in balance_numbers
+                        ):
+                            # Ratio uncorroborated but sell math and a
+                            # balance cell agree on another value (Jabriya
+                            # 13C142: garbled price 15.550 gives a clean
+                            # ratio of 10 while sell math and the balance
+                            # column both say 15).
+                            item["case_quantity"] = str(round(sell_qty))
+                        # else keep the row's own quantity (or its UOM word
+                        # when the quantity cell holds one — the Jahra
+                        # shifted rows stay untouched).
+                elif not re.fullmatch(
+                    r"\d+(?:[.,]\d+)?", header_quantity
+                ):
+                    # The math is unusable (garbled price/total): on these
+                    # layouts the ordered cartons hide in the last non-zero
+                    # الرصيد (stock/balance) cell.
+                    balance_values = [
+                        (value or "").strip()
+                        for key, value in row.items()
+                        if key.startswith("الرصيد") and _nonzero_amount(value)
+                    ]
+                    if balance_values:
+                        item["case_quantity"] = balance_values[-1]
+
             serial = _pick(row, ["serial_no", "sr", "sr_no", "line"])
+            if not serial and line_hint:
+                serial = line_hint  # line number recovered from the item-code column
             # Some layouts put the item code in a generic "Item" column that
             # maps to serial_no (or serial_no_2 when Seq# already took that
             # name). A long digit-only "serial" is really an item code, not
