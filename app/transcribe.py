@@ -11,6 +11,7 @@ from .csv_convert import (
     _has_digit,
     _markdown_table_rows,
     canonicalize_table_columns,
+    merge_missing_columns,
     transcription_to_csv,
 )
 from .models import DocumentAnnotation, Transcription, TranscriptionPage
@@ -172,6 +173,30 @@ def _retry_pages_as_images(
         if not retry_pages:
             continue
         markdown = retry_pages[0].markdown or ""
+        # Prefer a surgical merge: the PDF pass usually reads the Arabic
+        # text, prices and totals cleanly and only loses a whole column
+        # group (e.g. the co-op orders' الكميات المطلوبة), while the image
+        # pass recovers the numbers but garbles the text and shifts the
+        # money columns. Keep the original table and graft the missing
+        # quantity columns onto it, matched row by row on barcode /
+        # item code. Fall back to whole-page replacement when no confident
+        # merge exists.
+        if rows > 0:
+            merged = None
+            try:
+                merged = merge_missing_columns(page["markdown"], markdown)
+            except Exception:
+                merged = None
+            if merged is not None:
+                candidate = dict(page, markdown=merged)
+                try:
+                    m_rows, m_qty = _row_scores(file_name, [candidate], annotation)
+                    if m_rows >= rows - 2 and m_qty > qty_rows:
+                        page["markdown"] = merged
+                        changed = True
+                        continue
+                except Exception:
+                    pass
         original = dict(page, markdown=markdown)
         try:
             image_score = _row_scores(file_name, [original], annotation)
