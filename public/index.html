@@ -128,6 +128,103 @@
         padding: 10px 18px;
         font-size: 14px;
       }
+
+      /* PDF viewer + page range */
+      #viewer-wrap { margin-top: 16px; }
+      .viewer-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 8px 10px;
+        border: 1px solid var(--border);
+        border-bottom: none;
+        border-radius: 8px 8px 0 0;
+        background: var(--bg);
+        font-size: 13px;
+      }
+      .viewer-toolbar .spacer { flex: 1; }
+      .viewer-toolbar button {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--text);
+        padding: 5px 12px;
+        cursor: pointer;
+        font-size: 13px;
+      }
+      .viewer-toolbar button:disabled { opacity: 0.4; cursor: default; }
+      .viewer-toolbar input[type="number"] {
+        width: 64px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--text);
+        padding: 5px 6px;
+        font-size: 13px;
+      }
+      #viewer-total { color: var(--muted); }
+      .viewer-scroll {
+        border: 1px solid var(--border);
+        border-radius: 0 0 8px 8px;
+        background: var(--bg);
+        max-height: 60vh;
+        overflow: auto;
+        display: flex;
+        justify-content: center;
+        padding: 10px;
+      }
+      #pdf-canvas { max-width: 100%; height: auto; box-shadow: 0 2px 10px rgba(0,0,0,0.4); background: #fff; }
+
+      /* History panel */
+      #history-box { margin-top: 20px; }
+      #history-box h2 { font-size: 15px; margin: 0 0 8px; }
+      #history-list {
+        margin: 0;
+        padding: 10px 14px 10px 28px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg);
+        font-size: 13px;
+        color: var(--muted);
+        max-height: 180px;
+        overflow-y: auto;
+      }
+      #history-list li { margin: 3px 0; }
+      #history-list li.recent { color: var(--text); }
+
+      /* Repeat warning modal */
+      #repeat-modal {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.6);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 50;
+      }
+      #repeat-modal[hidden] { display: none; }
+      .modal-card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 20px 24px;
+        max-width: 460px;
+        width: 90%;
+      }
+      .modal-card h2 { margin: 0 0 10px; font-size: 16px; }
+      .modal-card p { margin: 8px 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+      .modal-card .muted { color: var(--muted); }
+      .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+      .modal-actions button.secondary {
+        background: none;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        color: var(--text);
+        padding: 9px 16px;
+        cursor: pointer;
+        font-size: 14px;
+      }
     </style>
   </head>
   <body>
@@ -159,6 +256,22 @@
           <input id="file-input" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif" required />
           <button class="primary" type="submit" id="transcribe-btn">Transcribe</button>
         </form>
+        <div id="viewer-wrap" hidden>
+          <div class="viewer-toolbar">
+            <button type="button" id="viewer-prev" title="Previous page">&#9664; Prev</button>
+            <span id="viewer-page">Page 1</span>
+            <button type="button" id="viewer-next" title="Next page">Next &#9654;</button>
+            <span class="spacer"></span>
+            <label>
+              Transcribe pages
+              <input id="page-start" type="number" min="1" value="1" />
+              to
+              <input id="page-end" type="number" min="1" value="1" />
+              <span id="viewer-total"></span>
+            </label>
+          </div>
+          <div class="viewer-scroll"><canvas id="pdf-canvas"></canvas></div>
+        </div>
         <div id="status"></div>
         <div id="result" hidden>
           <h2>Transcription</h2>
@@ -170,9 +283,26 @@
             <a class="button" id="download-csv-header-footer" href="#" download>Download CSV (header)</a>
           </div>
         </div>
+        <div id="history-box">
+          <h2>Previously transcribed</h2>
+          <ul id="history-list"></ul>
+        </div>
       </section>
     </main>
 
+    <div id="repeat-modal" hidden>
+      <div class="modal-card">
+        <h2>&#9888; Already transcribed</h2>
+        <p id="repeat-message"></p>
+        <p class="muted">These pages of this file were transcribed before. Transcribing them again will create a duplicate.</p>
+        <div class="modal-actions">
+          <button type="button" class="secondary" id="repeat-cancel">Cancel</button>
+          <button type="button" class="primary" id="repeat-anyway">Transcribe anyway</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

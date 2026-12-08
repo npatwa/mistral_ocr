@@ -122,9 +122,31 @@ curl -s http://localhost:3000/api/chat \
 # Transcribe a document
 curl -s http://localhost:3000/api/transcribe -F file=@invoice.pdf
 
+# Transcribe only pages 5-9 of a PDF (1-based, inclusive)
+curl -s http://localhost:3000/api/transcribe -F file=@invoice.pdf -F page_start=5 -F page_end=9
+
 # Download the item CSV (use the id returned above)
 curl -sOJ http://localhost:3000/api/transcriptions/<id>/download
 
 # Download the header CSV
 curl -sOJ "http://localhost:3000/api/transcriptions/<id>/download?part=header"
+
+# List everything the app has transcribed (used for the repeat warning)
+curl -s http://localhost:3000/api/history
 ```
+
+## PDF viewer, page range & transcription history
+
+- **PDF viewer** — after choosing (or dropping) a PDF it is rendered in the
+  browser with pdf.js: page-by-page preview with Prev/Next. Clicking the shown
+  page selects it as the transcription range.
+- **Page range** — for PDFs you can pick which pages to transcribe ("Transcribe
+  pages X to Y"). Only those pages are sent to Mistral OCR, so it is faster and
+  cheaper for large documents. Leave the default (1 to last page) to process the
+  whole document. Images are always processed whole.
+- **History & repeat warning** — every successful transcription is recorded in
+  `transcription_history.json` (created next to the app; survives restarts).
+  The "Previously transcribed" list shows the last entries, and if you submit a
+  file name + page range that overlaps an earlier run, a warning popup appears
+  asking whether to transcribe again anyway. Matching is by exact file name.
+  Delete `transcription_history.json` to reset the history.

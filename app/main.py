@@ -1,12 +1,14 @@
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("mistral-doc-app")
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from mistralai import AssistantMessage, Mistral, SystemMessage, UserMessage
@@ -19,7 +21,7 @@ from .csv_convert import (
 )
 from .translate import translate_transcription
 from .models import is_supported_file
-from .transcribe import transcribe_document
+from .transcribe import slice_pdf_pages, transcribe_document
 
 load_dotenv()
 
@@ -33,6 +35,29 @@ if not api_key:
 
 client = Mistral(api_key=api_key)
 transcriptions: dict[str, object] = {}
+
+# Persistent record of every transcribed file (and page range) so the UI can
+# warn when the same pages are submitted again, even after a restart.
+HISTORY_FILE = Path("transcription_history.json")
+
+
+def _load_history() -> list[dict]:
+    try:
+        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _record_history(entry: dict) -> None:
+    entries = _load_history()
+    entries.append(entry)
+    try:
+        HISTORY_FILE.write_text(
+            json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError as error:
+        logger.warning("Could not save transcription history: %s", error)
 
 
 @asynccontextmanager
@@ -84,8 +109,17 @@ async def chat(request: Request):
     return {"reply": reply or "Sorry, the model returned an empty response."}
 
 
+@app.get("/api/history")
+def history():
+    return {"history": _load_history()}
+
+
 @app.post("/api/transcribe")
-async def transcribe(file: UploadFile = File(...)):
+async def transcribe(
+    file: UploadFile = File(...),
+    page_start: int = Form(0),
+    page_end: int = Form(0),
+):
     if not file.filename or not is_supported_file(file.filename):
         raise HTTPException(
             status_code=400,
@@ -93,8 +127,30 @@ async def transcribe(file: UploadFile = File(...)):
         )
 
     content = await file.read()
+
+    # Optional page range (PDF only): send just the selected pages to OCR.
+    history_start = 1
+    if (page_start or page_end) and file.filename.lower().endswith(".pdf"):
+        try:
+            sliced = slice_pdf_pages(content, page_start or 1, page_end or 1 << 30)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
+        if sliced is not None:
+            content, first, last, _total = sliced
+            history_start = first
+            transcription_page_start = first
+            transcription_page_end = last
+        else:
+            transcription_page_start = None
+            transcription_page_end = None
+    else:
+        transcription_page_start = None
+        transcription_page_end = None
+
     try:
         transcription = transcribe_document(client, file.filename, content)
+        transcription.page_start = transcription_page_start
+        transcription.page_end = transcription_page_end
         logger.info(
             "Transcribed %s: %d page(s)", file.filename, transcription.page_count
         )
@@ -114,6 +170,16 @@ async def transcribe(file: UploadFile = File(...)):
     except (SDKError, ValueError) as error:
         logger.warning("Translation pass skipped: %s", error)
     transcriptions[transcription.id] = transcription
+    _record_history(
+        {
+            "file_name": file.filename,
+            "page_start": history_start,
+            "page_end": history_start + transcription.page_count - 1,
+            "page_count": transcription.page_count,
+            "transcribed_at": transcription.created_at,
+            "transcription_id": transcription.id,
+        }
+    )
     return transcription
 
 
