@@ -7,3 +7,4 @@ __pycache__/
 uploads/
 *.log
 transcription_history.json
+transcription_store/

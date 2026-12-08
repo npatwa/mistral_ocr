@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -39,6 +40,58 @@ transcriptions: dict[str, object] = {}
 # Persistent record of every transcribed file (and page range) so the UI can
 # warn when the same pages are submitted again, even after a restart.
 HISTORY_FILE = Path("transcription_history.json")
+
+# Every transcription is archived on disk: the original PDF, the generated
+# CSVs and the user's 1-5 quality ratings live in one folder per
+# transcription so the documents with low-rated output can later be fed
+# back into transcription improvements.
+STORE_DIR = Path(os.environ.get("TRANSCRIPTION_STORE_DIR", "transcription_store"))
+
+
+def _safe_component(name: str) -> str:
+    """Filesystem-safe version of an uploaded file name."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
+    return (cleaned[-80:] or "upload")
+
+
+def _store_dir(transcription_id: str) -> Path:
+    directory = STORE_DIR / _safe_component(transcription_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _read_metadata(store: Path) -> dict:
+    try:
+        data = json.loads((store / "metadata.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_metadata(store: Path, metadata: dict) -> None:
+    try:
+        (store / "metadata.json").write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError as error:
+        logger.warning("Could not save transcription metadata: %s", error)
+
+
+def _update_history(transcription_id: str, update: dict) -> dict | None:
+    """Merge `update` into the history entry with this transcription id."""
+    entries = _load_history()
+    for entry in entries:
+        if entry.get("transcription_id") == transcription_id:
+            entry.update(update)
+            try:
+                HISTORY_FILE.write_text(
+                    json.dumps(entries, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except OSError as error:
+                logger.warning("Could not update transcription history: %s", error)
+            return entry
+    return None
 
 
 def _load_history() -> list[dict]:
@@ -127,6 +180,7 @@ async def transcribe(
         )
 
     content = await file.read()
+    original_bytes = content  # archived before any page-range slicing
 
     # Optional page range (PDF only): send just the selected pages to OCR.
     history_start = 1
@@ -170,16 +224,37 @@ async def transcribe(
     except (SDKError, ValueError) as error:
         logger.warning("Translation pass skipped: %s", error)
     transcriptions[transcription.id] = transcription
-    _record_history(
-        {
-            "file_name": file.filename,
-            "page_start": history_start,
-            "page_end": history_start + transcription.page_count - 1,
-            "page_count": transcription.page_count,
-            "transcribed_at": transcription.created_at,
-            "transcription_id": transcription.id,
-        }
-    )
+    history_entry = {
+        "file_name": file.filename,
+        "page_start": history_start,
+        "page_end": history_start + transcription.page_count - 1,
+        "page_count": transcription.page_count,
+        "transcribed_at": transcription.created_at,
+        "transcription_id": transcription.id,
+    }
+    _record_history(history_entry)
+
+    # Archive the original upload next to the CSVs that will be generated
+    # for it, together with a metadata file for later quality review.
+    try:
+        store = _store_dir(transcription.id)
+        (store / f"original{Path(file.filename).suffix.lower()}").write_bytes(
+            original_bytes
+        )
+        _write_metadata(
+            store,
+            {
+                "transcription_id": transcription.id,
+                "file_name": file.filename,
+                "page_start": transcription_page_start,
+                "page_end": transcription_page_end,
+                "page_count": transcription.page_count,
+                "transcribed_at": transcription.created_at,
+                "ratings": {},
+            },
+        )
+    except OSError as error:
+        logger.warning("Could not archive upload: %s", error)
     return transcription
 
 
@@ -200,11 +275,53 @@ def download(transcription_id: str, request: Request):
     else:
         csv_content = transcription_to_csv(transcription)
         file_name = f"{base_name}_items.csv"
+
+    # Keep the generated CSV next to the archived original PDF so the
+    # transcription quality can be reviewed (and improved) later.
+    try:
+        store = _store_dir(transcription_id)
+        csv_path = store / _safe_component(file_name)
+        if not csv_path.exists() or csv_path.read_text(encoding="utf-8") != csv_content:
+            csv_path.write_text(csv_content, encoding="utf-8")
+    except OSError as error:
+        logger.warning("Could not store generated CSV: %s", error)
+
     return Response(
         content=csv_content,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
     )
+
+
+@app.post("/api/rate")
+async def rate(request: Request):
+    """Store the user's 1-5 quality rating for a generated CSV."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Body must be a JSON object.")
+    transcription_id = body.get("transcription_id")
+    part = body.get("part")
+    rating = body.get("rating")
+    if not isinstance(transcription_id, str) or not transcription_id:
+        raise HTTPException(status_code=400, detail="transcription_id is required.")
+    if part not in ("items", "header"):
+        raise HTTPException(status_code=400, detail="part must be 'items' or 'header'.")
+    if not isinstance(rating, int) or not 1 <= rating <= 5:
+        raise HTTPException(status_code=400, detail="rating must be an integer 1-5.")
+
+    ratings_update = {f"rating_{part}": rating}
+    entry = _update_history(transcription_id, ratings_update)
+    ratings = {"items": (entry or {}).get("rating_items"), "header": (entry or {}).get("rating_header")}
+    ratings[part] = rating
+
+    store = STORE_DIR / _safe_component(transcription_id)
+    if store.exists():
+        metadata = _read_metadata(store)
+        metadata.setdefault("ratings", {})
+        metadata["ratings"][part] = rating
+        _write_metadata(store, metadata)
+
+    return {"ok": True, "transcription_id": transcription_id, "ratings": ratings}
 
 
 app.mount("/", StaticFiles(directory="public", html=True), name="static")

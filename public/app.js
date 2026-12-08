@@ -27,12 +27,60 @@ const pdfCanvas = document.getElementById("pdf-canvas");
 const pageStartInput = document.getElementById("page-start");
 const pageEndInput = document.getElementById("page-end");
 const historyList = document.getElementById("history-list");
+const rateItemsSelect = document.getElementById("rate-items");
+const rateHeaderSelect = document.getElementById("rate-header");
+const rateSaved = document.getElementById("rate-saved");
 const repeatModal = document.getElementById("repeat-modal");
 const repeatMessage = document.getElementById("repeat-message");
 const repeatAnywayBtn = document.getElementById("repeat-anyway");
 const repeatCancelBtn = document.getElementById("repeat-cancel");
 
 const messages = [];
+let currentTranscriptionId = null;
+
+// --- CSV quality ratings ---------------------------------------------------
+function setRatingControlsEnabled(enabled) {
+  rateItemsSelect.disabled = !enabled;
+  rateHeaderSelect.disabled = !enabled;
+  rateItemsSelect.value = "";
+  rateHeaderSelect.value = "";
+  rateSaved.hidden = true;
+}
+
+function prefillRatings() {
+  if (!currentTranscriptionId) return;
+  const entry = history.find((h) => h.transcription_id === currentTranscriptionId);
+  if (!entry) return;
+  if (entry.rating_items) rateItemsSelect.value = String(entry.rating_items);
+  if (entry.rating_header) rateHeaderSelect.value = String(entry.rating_header);
+}
+
+async function submitRating(part, value) {
+  if (!currentTranscriptionId || !value) return;
+  rateSaved.hidden = true;
+  try {
+    const response = await fetch("/api/rate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        transcription_id: currentTranscriptionId,
+        part,
+        rating: parseInt(value, 10),
+      }),
+    });
+    if (!response.ok) throw new Error("save failed");
+    rateSaved.textContent = "Rating saved \u2713";
+    rateSaved.hidden = false;
+    await refreshHistory();
+  } catch {
+    rateSaved.textContent = "Could not save rating";
+    rateSaved.hidden = false;
+  }
+}
+
+rateItemsSelect.addEventListener("change", () => submitRating("items", rateItemsSelect.value));
+rateHeaderSelect.addEventListener("change", () => submitRating("header", rateHeaderSelect.value));
+setRatingControlsEnabled(false);
 
 // --- PDF viewer (pdf.js) -------------------------------------------------
 if (window.pdfjsLib) {
@@ -47,8 +95,13 @@ async function renderViewerPage() {
   if (!pdfDoc) return;
   const page = await pdfDoc.getPage(viewerIndex);
   const base = page.getViewport({ scale: 1 });
-  const available = (pdfCanvas.parentElement.clientWidth || 800) - 20;
-  const scale = Math.max(0.3, Math.min(2.5, available / base.width));
+  // US Letter footprint: 8.5 in x 11 in at 96 dpi CSS pixels.
+  const LETTER_W = 612;
+  const LETTER_H = 792;
+  const scale = Math.max(
+    0.3,
+    Math.min(2.5, Math.min(LETTER_W / base.width, LETTER_H / base.height))
+  );
   const viewport = page.getViewport({ scale });
   pdfCanvas.width = Math.floor(viewport.width);
   pdfCanvas.height = Math.floor(viewport.height);
@@ -137,7 +190,12 @@ function renderHistory() {
         ? `pages ${entry.page_start}\u2013${entry.page_end}`
         : `page ${entry.page_start ?? 1}`;
     const when = (entry.transcribed_at || "").slice(0, 10);
-    li.textContent = `${entry.file_name} \u2014 ${pages} \u2014 ${when}`;
+    const stars = (rating) => (rating ? ` \u2605${rating}` : "");
+    const ratings =
+      entry.rating_items || entry.rating_header
+        ? ` \u2014 items${stars(entry.rating_items)} / header${stars(entry.rating_header)}`
+        : "";
+    li.textContent = `${entry.file_name} \u2014 ${pages} \u2014 ${when}${ratings}`;
     historyList.appendChild(li);
   });
 }
@@ -325,6 +383,9 @@ transcribeForm.addEventListener("submit", async (event) => {
       .map((page) => `--- Page ${page.index + 1 + offset} ---\n${page.markdown}`)
       .join("\n\n");
     renderAnnotation(data.annotation);
+    currentTranscriptionId = data.id;
+    setRatingControlsEnabled(true);
+    prefillRatings();
     downloadCsv.href = `/api/transcriptions/${encodeURIComponent(data.id)}/download`;
     downloadCsvHeaderFooter.href = `/api/transcriptions/${encodeURIComponent(data.id)}/download?part=summary`;
     statusEl.textContent = data.page_start

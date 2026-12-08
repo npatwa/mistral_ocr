@@ -138,8 +138,9 @@ curl -s http://localhost:3000/api/history
 ## PDF viewer, page range & transcription history
 
 - **PDF viewer** — after choosing (or dropping) a PDF it is rendered in the
-  browser with pdf.js: page-by-page preview with Prev/Next. Clicking the shown
-  page selects it as the transcription range.
+  browser with pdf.js at US Letter size (8.5 in × 11 in): page-by-page preview
+  with Prev/Next. Clicking the shown page selects it as the transcription
+  range.
 - **Page range** — for PDFs you can pick which pages to transcribe ("Transcribe
   pages X to Y"). Only those pages are sent to Mistral OCR, so it is faster and
   cheaper for large documents. Leave the default (1 to last page) to process the
@@ -150,3 +151,23 @@ curl -s http://localhost:3000/api/history
   file name + page range that overlaps an earlier run, a warning popup appears
   asking whether to transcribe again anyway. Matching is by exact file name.
   Delete `transcription_history.json` to reset the history.
+
+## CSV quality ratings & stored files
+
+- **Rating** — after a transcription you can rate both generated CSVs (items
+  and header) on a 1–5 scale using the dropdowns under the download buttons.
+  Ratings are saved via `POST /api/rate` into `transcription_history.json` and
+  into the transcription's `metadata.json`, and are shown as ★ in the
+  "Previously transcribed" list.
+- **Stored files** — every transcription is archived in
+  `transcription_store/<transcription-id>/` (override the location with the
+  `TRANSCRIPTION_STORE_DIR` environment variable). Each folder contains:
+  - `original.pdf` (or the original image) — the exact upload, before any
+    page-range slicing,
+  - `<order>_items.csv` and `<order>_header.csv` — the generated downloads,
+  - `metadata.json` — file name, page range, timestamps and ratings.
+- **Improving low-rated transcriptions later** — the store is designed as
+  training/review material: pick the folders whose `metadata.json` has a low
+  `ratings.items` or `ratings.header`, and feed `original.pdf` plus the
+  corresponding CSV back to an AI assistant to compare, diagnose and improve
+  the transcription/parsing rules.
