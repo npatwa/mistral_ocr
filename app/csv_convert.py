@@ -261,6 +261,56 @@ TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$")
 SEPARATOR_RE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
 
 
+def _align_sub_header(main: list[str], sub: list[str]) -> list[str]:
+    """Shift a sub-header row back onto its parent group's columns.
+
+    Some OCR passes emit the sub-header row (e.g. حبة | كرتون under
+    الكميات المطلوبة) displaced by a cell, so every sub-heading sits one
+    column off: the carton data ends up named as pieces and the real piece
+    data becomes an unnamed generic quantity (13C156 co-op orders). Try
+    small shifts and keep the one where the sub-headings best fit the main
+    row's group spans: a group's sub-headings must start at the group's
+    first column, and a single-column group (الحد, الوحدة) should carry no
+    sub-heading at all. Ties keep the row exactly as emitted.
+    """
+    non_empty = [i for i, cell in enumerate(sub) if cell]
+    if not non_empty:
+        return sub
+    spans: list[tuple[int, int]] = []
+    for i, cell in enumerate(main):
+        if cell:
+            if spans:
+                spans[-1] = (spans[-1][0], i - 1)
+            spans.append((i, len(main) - 1))
+
+    def penalty(shift: int) -> int:
+        cols = [i + shift for i in non_empty]
+        if any(c < 0 or c >= len(main) for c in cols):
+            return 10_000
+        score = 0
+        for start, end in spans:
+            in_span = [c for c in cols if start <= c <= end]
+            if not in_span:
+                continue
+            if start == end:
+                score += 1  # lone sub-heading under a single-column group
+            elif in_span[0] != start:
+                score += 1  # sub-headings must start at the group's first column
+        return score
+
+    best_shift, best_score = 0, penalty(0)
+    for shift in (-1, 1, -2, 2):
+        score = penalty(shift)
+        if score < best_score:
+            best_shift, best_score = shift, score
+    if best_shift == 0:
+        return sub
+    return [
+        sub[i - best_shift] if 0 <= i - best_shift < len(sub) else ""
+        for i in range(len(sub))
+    ]
+
+
 def _combine_header_rows(header_rows: list[list[str]], column_count: int) -> list[str]:
     """Combine one or more header rows into single column names.
 
@@ -269,6 +319,11 @@ def _combine_header_rows(header_rows: list[list[str]], column_count: int) -> lis
     with the sub-heading, e.g. الكمية over قطع/كراتين becomes
     quantity_pieces / quantity_cartons.
     """
+    if len(header_rows) == 2:
+        header_rows = [
+            header_rows[0],
+            _align_sub_header(header_rows[0], header_rows[1]),
+        ]
     names: list[str] = []
     seen: dict[str, int] = {}
     carried = ""

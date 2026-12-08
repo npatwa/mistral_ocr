@@ -1,4 +1,5 @@
 import base64
+import csv
 import io
 import json
 from datetime import datetime, timezone
@@ -71,7 +72,8 @@ def _data_row_count(markdown: str) -> int:
     return sum(1 for row in rows if any(_has_digit(value) for value in row.values()))
 
 
-def _items_row_count(file_name: str, pages: list[dict], annotation) -> int:
+def _row_scores(file_name: str, pages: list[dict], annotation) -> tuple[int, int]:
+    """(item rows, rows carrying a case/piece quantity) for the given pages."""
     transcription = Transcription(
         id="probe",
         file_name=file_name,
@@ -84,8 +86,18 @@ def _items_row_count(file_name: str, pages: list[dict], annotation) -> int:
         created_at="",
     )
     csv_text = transcription_to_csv(transcription)
-    lines = csv_text.strip().splitlines()
-    return max(0, len(lines) - 1)  # minus the header row
+    rows = list(csv.DictReader(io.StringIO(csv_text)))
+    qty_rows = sum(
+        1
+        for row in rows
+        if (row.get("case_quantity") or "").strip()
+        or (row.get("piece_quantity") or "").strip()
+    )
+    return len(rows), qty_rows
+
+
+def _items_row_count(file_name: str, pages: list[dict], annotation) -> int:
+    return _row_scores(file_name, pages, annotation)[0]
 
 
 def _render_pdf_pages(content: bytes, dpi: int = 200) -> list[tuple[bytes, float]]:
@@ -117,13 +129,17 @@ def _render_pdf_pages(content: bytes, dpi: int = 200) -> list[tuple[bytes, float
 def _retry_pages_as_images(
     client: Mistral, content: bytes, pages: list[dict], file_name: str, annotation
 ) -> bool:
-    """Re-OCR pages as high-DPI images when the PDF pass read no item rows.
+    """Re-OCR poor pages as high-DPI images.
 
-    Low-quality scans sometimes make mistral-ocr hallucinate junk rows for the
-    item table while reading the rest of the page fine. A clean 200-dpi render
-    of the page often reads better. A page's markdown is replaced only when the
-    image pass yields strictly more usable item rows, so this can only improve
-    things. Blank scan pages (ink under the threshold) are skipped.
+    A page is a retry candidate when the PDF pass read no item rows at all
+    (low-quality scans make mistral-ocr hallucinate junk rows) or when it
+    read item rows but not a single quantity — the scan dropped a whole
+    column group, e.g. the co-op orders' الكميات المطلوبة on every page but
+    the first. A clean 200-dpi render often reads better. A page's markdown
+    is replaced only when the image pass scores strictly better on
+    (item rows, quantity rows) — equal rows with more quantity-bearing rows
+    also wins when the original carried no quantities — so this can only
+    improve things. Blank scan pages (ink under the threshold) are skipped.
     """
     rendered = _render_pdf_pages(content)
     if not rendered:
@@ -133,6 +149,13 @@ def _retry_pages_as_images(
         index = page["index"]
         if index < 0 or index >= len(rendered):
             continue
+        try:
+            original_score = _row_scores(file_name, [page], annotation)
+        except Exception:
+            continue
+        rows, qty_rows = original_score
+        if rows > 0 and qty_rows > 0:
+            continue  # healthy page — no retry needed
         png, ink = rendered[index]
         if ink < _BLANK_INK_FRACTION:
             continue
@@ -151,9 +174,11 @@ def _retry_pages_as_images(
         markdown = retry_pages[0].markdown or ""
         original = dict(page, markdown=markdown)
         try:
-            better = (
-                _items_row_count(file_name, [original], annotation)
-                > _items_row_count(file_name, [page], annotation)
+            image_score = _row_scores(file_name, [original], annotation)
+            img_rows, img_qty = image_score
+            orig_rows, orig_qty = original_score
+            better = img_rows > orig_rows or (
+                img_qty > orig_qty and img_rows >= orig_rows - 2
             )
         except Exception:
             better = False
@@ -229,9 +254,16 @@ def transcribe_document(
         annotation = json.loads(annotation)
 
     # If the PDF pass produced no item rows at all (e.g. a poor scan where the
-    # item table came back as junk), retry the pages as high-DPI images.
+    # item table came back as junk), or read rows but lost every quantity
+    # column (co-op orders where the scan drops the الكميات المطلوبة group on
+    # later pages), retry the affected pages as high-DPI images.
     try:
-        if _items_row_count(file_name, pages, annotation) == 0:
+        if any(
+            rows == 0 or qty_rows == 0
+            for rows, qty_rows in (
+                _row_scores(file_name, [page], annotation) for page in pages
+            )
+        ):
             _retry_pages_as_images(client, content, pages, file_name, annotation)
     except Exception:
         pass
