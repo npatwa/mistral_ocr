@@ -1,11 +1,22 @@
+import base64
+import io
 import json
 from datetime import datetime, timezone
 
-from mistralai import DocumentURLChunk, Mistral
+from mistralai import DocumentURLChunk, ImageURLChunk, Mistral
 from mistralai.extra import response_format_from_pydantic_model
 
-from .csv_convert import canonicalize_table_columns
-from .models import DocumentAnnotation, Transcription
+from .csv_convert import (
+    _has_digit,
+    _markdown_table_rows,
+    canonicalize_table_columns,
+    transcription_to_csv,
+)
+from .models import DocumentAnnotation, Transcription, TranscriptionPage
+
+# A rendered page darker than this fraction is considered a blank scan page
+# (copier produced an empty sheet) and is skipped by the image retry pass.
+_BLANK_INK_FRACTION = 0.02
 
 DOCUMENT_ANNOTATION_PROMPT = (
     "The document may be in Arabic or any language. Extract each key field with "
@@ -55,6 +66,103 @@ DOCUMENT_ANNOTATION_PROMPT = (
 )
 
 
+def _data_row_count(markdown: str) -> int:
+    rows = _markdown_table_rows(markdown) or []
+    return sum(1 for row in rows if any(_has_digit(value) for value in row.values()))
+
+
+def _items_row_count(file_name: str, pages: list[dict], annotation) -> int:
+    transcription = Transcription(
+        id="probe",
+        file_name=file_name,
+        page_count=len(pages),
+        pages=[
+            TranscriptionPage(index=page["index"], markdown=page["markdown"])
+            for page in pages
+        ],
+        annotation=annotation,
+        created_at="",
+    )
+    csv_text = transcription_to_csv(transcription)
+    lines = csv_text.strip().splitlines()
+    return max(0, len(lines) - 1)  # minus the header row
+
+
+def _render_pdf_pages(content: bytes, dpi: int = 200) -> list[tuple[bytes, float]]:
+    """Render each PDF page to PNG, returning (png, ink_fraction) per page.
+
+    Returns an empty list when pymupdf is unavailable or the file is not a PDF.
+    """
+    try:
+        import pymupdf
+    except ImportError:
+        return []
+    try:
+        doc = pymupdf.open(stream=content, filetype="pdf")
+    except Exception:
+        return []
+    try:
+        rendered = []
+        for page in doc:
+            pix = page.get_pixmap(dpi=dpi)
+            gray = page.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY)
+            dark = sum(1 for byte in gray.samples if byte < 200)
+            ink = dark / len(gray.samples) if gray.samples else 0.0
+            rendered.append((pix.tobytes("png"), ink))
+        return rendered
+    finally:
+        doc.close()
+
+
+def _retry_pages_as_images(
+    client: Mistral, content: bytes, pages: list[dict], file_name: str, annotation
+) -> bool:
+    """Re-OCR pages as high-DPI images when the PDF pass read no item rows.
+
+    Low-quality scans sometimes make mistral-ocr hallucinate junk rows for the
+    item table while reading the rest of the page fine. A clean 200-dpi render
+    of the page often reads better. A page's markdown is replaced only when the
+    image pass yields strictly more usable item rows, so this can only improve
+    things. Blank scan pages (ink under the threshold) are skipped.
+    """
+    rendered = _render_pdf_pages(content)
+    if not rendered:
+        return False
+    changed = False
+    for page in pages:
+        index = page["index"]
+        if index < 0 or index >= len(rendered):
+            continue
+        png, ink = rendered[index]
+        if ink < _BLANK_INK_FRACTION:
+            continue
+        data_uri = "data:image/png;base64," + base64.b64encode(png).decode()
+        try:
+            retry = client.ocr.process(
+                model="mistral-ocr-latest",
+                document=ImageURLChunk(image_url=data_uri),
+                include_image_base64=False,
+            )
+        except Exception:
+            continue
+        retry_pages = retry.pages or []
+        if not retry_pages:
+            continue
+        markdown = retry_pages[0].markdown or ""
+        original = dict(page, markdown=markdown)
+        try:
+            better = (
+                _items_row_count(file_name, [original], annotation)
+                > _items_row_count(file_name, [page], annotation)
+            )
+        except Exception:
+            better = False
+        if better:
+            page["markdown"] = markdown
+            changed = True
+    return changed
+
+
 def transcribe_document(
     client: Mistral, file_name: str, content: bytes
 ) -> Transcription:
@@ -80,13 +188,21 @@ def transcribe_document(
         for page in (ocr_response.pages or [])
     ]
 
-    # Mistral OCR can emit identical Arabic tables in mirrored column order on
-    # different pages; align every page to the first item table's order.
-    canonicalize_table_columns(pages)
-
     annotation = ocr_response.document_annotation
     if isinstance(annotation, str):
         annotation = json.loads(annotation)
+
+    # If the PDF pass produced no item rows at all (e.g. a poor scan where the
+    # item table came back as junk), retry the pages as high-DPI images.
+    try:
+        if _items_row_count(file_name, pages, annotation) == 0:
+            _retry_pages_as_images(client, content, pages, file_name, annotation)
+    except Exception:
+        pass
+
+    # Mistral OCR can emit identical Arabic tables in mirrored column order on
+    # different pages; align every page to the first item table's order.
+    canonicalize_table_columns(pages)
 
     return Transcription(
         id=uploaded.id,

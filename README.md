@@ -64,6 +64,15 @@ Two CSV files are generated per transcription, both named after the customer-pro
 
 Arabic values (item descriptions, discount/free-of-cost instructions, etc.) are translated to English automatically before the CSVs are written.
 
+### Poor-scan retry
+
+Low-quality scans occasionally make OCR return junk (or nothing) for the item
+table while reading the rest of the page fine. When the first pass yields no
+item rows at all, the app re-OCRs each non-blank page as a 200-dpi rendered
+image and keeps whichever pass produces more usable item rows. Documents that
+transcribe normally on the first pass are never re-processed. This uses
+`pymupdf` (installed with the requirements) to render pages locally.
+
 ## Customer mapping (`mappings.csv`)
 
 The header CSV maps the document's customer name and branch to your internal codes. Maintain this in **`mappings.csv`** in the project root:
