@@ -162,12 +162,13 @@ curl -s http://localhost:3000/api/history
 - **Stored files** — every transcription is archived in
   `transcription_store/<transcription-id>/` (override the location with the
   `TRANSCRIPTION_STORE_DIR` environment variable). Each folder contains:
-  - `original.pdf` (or the original image) — the exact upload, before any
+  - the original upload under its own file name (e.g.
+    `13C156-24-11-2026.pdf`) — the exact bytes uploaded, before any
     page-range slicing,
   - `<order>_items.csv` and `<order>_header.csv` — the generated downloads,
   - `metadata.json` — file name, page range, timestamps and ratings.
 - **Improving low-rated transcriptions later** — the store is designed as
   training/review material: pick the folders whose `metadata.json` has a low
-  `ratings.items` or `ratings.header`, and feed `original.pdf` plus the
-  corresponding CSV back to an AI assistant to compare, diagnose and improve
-  the transcription/parsing rules.
+  `ratings.items` or `ratings.header`, and feed the stored original PDF plus
+  the corresponding CSV back to an AI assistant to compare, diagnose and
+  improve the transcription/parsing rules.
