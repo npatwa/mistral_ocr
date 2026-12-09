@@ -29,53 +29,34 @@
       }
       header h1 { font-size: 18px; margin: 0; }
       header span { color: var(--muted); font-size: 13px; }
-      nav { display: flex; gap: 8px; padding: 12px 24px 0; }
-      nav button {
-        background: none;
-        border: 1px solid var(--border);
-        border-bottom: none;
-        border-radius: 8px 8px 0 0;
-        color: var(--muted);
-        padding: 8px 18px;
-        font-size: 14px;
-        cursor: pointer;
-      }
-      nav button.active {
-        color: var(--text);
-        border-color: var(--border);
-        background: var(--panel);
-      }
+
+      /* Two-pane layout: document on the left, transcription on the right. */
       main {
-        margin: 0 24px 24px;
+        margin: 16px 24px 24px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 16px;
+        align-items: start;
+      }
+      .pane {
         border: 1px solid var(--border);
-        border-radius: 0 8px 8px 8px;
+        border-radius: 8px;
         background: var(--panel);
-        padding: 20px;
+        padding: 16px;
+        min-width: 0;
+      }
+      .pane-title {
+        margin: 0 0 12px;
+        font-size: 15px;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+      }
+      @media (max-width: 1100px) {
+        main { grid-template-columns: 1fr; }
       }
       section[hidden] { display: none; }
 
-      #chat-log {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        height: 60vh;
-        overflow-y: auto;
-        padding: 4px;
-      }
-      .msg { max-width: 80%; padding: 10px 14px; border-radius: 12px; line-height: 1.5; white-space: pre-wrap; }
-      .msg.user { align-self: flex-end; background: #294a75; }
-      .msg.assistant { align-self: flex-start; background: #232838; }
-      .msg.error { align-self: center; background: #5a2020; color: #ffd6d6; font-size: 13px; }
-      #chat-form { display: flex; gap: 8px; margin-top: 14px; }
-      #chat-input {
-        flex: 1;
-        background: var(--bg);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        color: var(--text);
-        padding: 10px 12px;
-        font-size: 14px;
-      }
       button.primary, input[type="submit"] {
         background: var(--accent);
         color: #fff;
@@ -90,20 +71,19 @@
       .drop {
         border: 2px dashed var(--border);
         border-radius: 10px;
-        padding: 36px;
+        padding: 28px 20px;
         text-align: center;
         color: var(--muted);
       }
       .drop.dragover { border-color: var(--accent); color: var(--text); }
       #transcribe-form { display: flex; gap: 10px; justify-content: center; align-items: center; margin-top: 14px; flex-wrap: wrap; }
-      #result { margin-top: 20px; }
       #result h2 { font-size: 15px; margin: 18px 0 8px; }
       #transcription {
         background: var(--bg);
         border: 1px solid var(--border);
         border-radius: 8px;
         padding: 14px;
-        max-height: 40vh;
+        max-height: 46vh;
         overflow: auto;
         white-space: pre-wrap;
         font-size: 13px;
@@ -117,8 +97,8 @@
         vertical-align: top;
       }
       table.annotation th { color: var(--muted); font-weight: 600; width: 160px; }
-      #status { color: var(--muted); font-size: 13px; min-height: 18px; margin-top: 10px; }
-      .actions { margin-top: 12px; display: flex; gap: 10px; }
+      #status { color: var(--muted); font-size: 13px; min-height: 18px; margin-top: 4px; }
+      .actions { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
       a.button {
         display: inline-block;
         background: var(--accent);
@@ -169,7 +149,7 @@
         border: 1px solid var(--border);
         border-radius: 0 0 8px 8px;
         background: var(--bg);
-        max-height: 70vh;
+        max-height: 72vh;
         overflow: auto;
         display: flex;
         justify-content: center;
@@ -272,27 +252,15 @@
   <body>
     <header>
       <h1>Mistral Document App</h1>
-      <span>chat &middot; transcribe &middot; export CSV</span>
+      <span>transcribe &middot; export CSV</span>
     </header>
 
-    <nav>
-      <button id="tab-chat" class="active" type="button">Chat</button>
-      <button id="tab-transcribe" type="button">Transcribe document</button>
-    </nav>
-
     <main>
-      <section id="section-chat">
-        <div id="chat-log" aria-live="polite"></div>
-        <form id="chat-form">
-          <input id="chat-input" type="text" placeholder="Ask anything…" autocomplete="off" />
-          <input type="submit" value="Send" />
-        </form>
-      </section>
-
-      <section id="section-transcribe" hidden>
+      <section class="pane" id="pane-viewer">
+        <h2 class="pane-title">Document</h2>
         <div class="drop" id="drop">
           Drag &amp; drop a PDF or image here, or choose a file below.
-          <br /><small>PDF, PNG, JPEG, WebP, GIF — up to 50&nbsp;MB</small>
+          <br /><small>PDF, PNG, JPEG, WebP, GIF &mdash; up to 50&nbsp;MB</small>
         </div>
         <form id="transcribe-form">
           <input id="file-input" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif" required />
@@ -314,9 +282,12 @@
           </div>
           <div class="viewer-scroll"><div class="letter-page"><canvas id="pdf-canvas"></canvas></div></div>
         </div>
+      </section>
+
+      <section class="pane" id="pane-output">
+        <h2 class="pane-title">Transcription</h2>
         <div id="status"></div>
         <div id="result" hidden>
-          <h2>Transcription</h2>
           <div id="transcription"></div>
           <h2>Document annotation</h2>
           <table class="annotation" id="annotation-table"></table>
@@ -328,7 +299,7 @@
             <span>Rate the CSV quality (1 = unusable, 5 = perfect):</span>
             <label>Items CSV
               <select id="rate-items">
-                <option value="">–</option>
+                <option value="">&ndash;</option>
                 <option value="1">1</option>
                 <option value="2">2</option>
                 <option value="3">3</option>
@@ -338,7 +309,7 @@
             </label>
             <label>Header CSV
               <select id="rate-header">
-                <option value="">–</option>
+                <option value="">&ndash;</option>
                 <option value="1">1</option>
                 <option value="2">2</option>
                 <option value="3">3</option>

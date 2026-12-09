@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from mistralai import AssistantMessage, Mistral, SystemMessage, UserMessage
+from mistralai import Mistral
 from mistralai.models import SDKError
 
 from .csv_convert import (
@@ -119,47 +119,6 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
-
-
-@app.post("/api/chat")
-async def chat(request: Request):
-    body = await request.json()
-    raw_messages = body.get("messages") if isinstance(body, dict) else None
-    if not isinstance(raw_messages, list) or not raw_messages:
-        raise HTTPException(
-            status_code=400, detail="Body must include a non-empty 'messages' array."
-        )
-
-    role_classes = {"user": UserMessage, "assistant": AssistantMessage}
-    messages = []
-    for message in raw_messages:
-        if not isinstance(message, dict):
-            continue
-        role = message.get("role")
-        content = message.get("content")
-        if role in role_classes and isinstance(content, str):
-            messages.append(role_classes[role](content=content))
-
-    if not messages:
-        raise HTTPException(status_code=400, detail="No valid messages provided.")
-
-    try:
-        response = client.chat.complete(
-            model="mistral-small-latest",
-            messages=[
-                SystemMessage(content="You are a helpful assistant. Answer concisely."),
-                *messages,
-            ],
-        )
-    except SDKError as error:
-        logger.error("Chat failed: %s %s", error.status_code, error.body)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Mistral API request failed ({error.status_code}): {error.body}",
-        )
-
-    reply = response.choices[0].message.content if response.choices else None
-    return {"reply": reply or "Sorry, the model returned an empty response."}
 
 
 @app.get("/api/history")
