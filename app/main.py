@@ -49,8 +49,13 @@ STORE_DIR = Path(os.environ.get("TRANSCRIPTION_STORE_DIR", "transcription_store"
 
 
 def _safe_component(name: str) -> str:
-    """Filesystem-safe version of an uploaded file name."""
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
+    """Filesystem-safe version of an uploaded file name.
+
+    Keeps letters (including Arabic), digits, dot, dash and underscore so
+    archived uploads stay recognizable; only characters that are unsafe
+    across file systems are replaced.
+    """
+    cleaned = re.sub(r"[^\w.-]+", "_", name, flags=re.UNICODE).strip("._")
     return (cleaned[-80:] or "upload")
 
 
@@ -235,12 +240,13 @@ async def transcribe(
     _record_history(history_entry)
 
     # Archive the original upload next to the CSVs that will be generated
-    # for it, together with a metadata file for later quality review.
+    # for it, together with a metadata file for later quality review. The
+    # upload is kept under its own (filesystem-safe) file name so the
+    # archive folder is immediately recognizable; the bytes are exactly
+    # what was uploaded (captured before any page-range slicing).
     try:
         store = _store_dir(transcription.id)
-        (store / f"original{Path(file.filename).suffix.lower()}").write_bytes(
-            original_bytes
-        )
+        (store / _safe_component(file.filename)).write_bytes(original_bytes)
         _write_metadata(
             store,
             {
