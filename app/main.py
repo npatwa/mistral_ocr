@@ -177,12 +177,19 @@ async def transcribe(
         transcription.page_start = transcription_page_start
         transcription.page_end = transcription_page_end
         timings["preprocess_seconds"] = round(ocr_call_started - request_started, 3)
+        retry_note = (
+            ", image retry on %d page(s) took %.1fs"
+            % (timings["retry_pages"], timings["retry_ocr_seconds"])
+            if timings.get("retry_pages")
+            else ""
+        )
         logger.info(
-            "Transcribed %s: %d page(s) in %.1fs (OCR API time %.1fs)",
+            "Transcribed %s: %d page(s) in %.1fs (OCR API time %.1fs%s)",
             file.filename,
             transcription.page_count,
             time.perf_counter() - request_started,
             timings.get("ocr_seconds", 0.0),
+            retry_note,
         )
     except SDKError as error:
         logger.error(

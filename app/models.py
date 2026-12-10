@@ -106,9 +106,9 @@ class Transcription(BaseModel):
     page_end: int | None = None
     # Wall-clock durations (seconds) of the pipeline stages, measured per
     # transcription: "preprocess_seconds" (button press -> Mistral OCR API
-    # call, incl. upload/page slicing), "ocr_seconds" (Mistral OCR API
-    # transcription, incl. image-retry passes) and "csv_seconds"
-    # (markdown/JSON -> CSV conversion).
+    # call, incl. upload/page slicing), "ocr_seconds" (main Mistral OCR API
+    # transcription call), "retry_ocr_seconds" + "retry_pages" (image-retry
+    # pass, when it ran) and "csv_seconds" (markdown/JSON -> CSV conversion).
     timings: dict[str, float] | None = None
 
 

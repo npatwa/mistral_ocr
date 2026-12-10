@@ -259,8 +259,14 @@ function renderTimings(timings) {
   const stages = [
     ["upload \u2192 OCR call", timings.preprocess_seconds],
     ["Mistral OCR", timings.ocr_seconds],
-    ["CSV conversion", timings.csv_seconds],
   ];
+  if (timings.retry_pages > 0 && timings.retry_ocr_seconds != null) {
+    stages.push([
+      `image retry (${timings.retry_pages} page${timings.retry_pages === 1 ? "" : "s"})`,
+      timings.retry_ocr_seconds,
+    ]);
+  }
+  stages.push(["CSV conversion", timings.csv_seconds]);
   const parts = stages
     .map(([label, value]) => {
       const text = fmt(value);
