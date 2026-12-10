@@ -22,51 +22,14 @@ from .models import DocumentAnnotation, Transcription, TranscriptionPage
 # (copier produced an empty sheet) and is skipped by the image retry pass.
 _BLANK_INK_FRACTION = 0.02
 
+# Kept short on purpose: the annotation JSON is generated inside the same
+# ocr.process call as the page transcription, so prompt and schema size add
+# directly to the OCR step's wall time. Only the fields consumed by the
+# header CSV are requested.
 DOCUMENT_ANNOTATION_PROMPT = (
-    "The document may be in Arabic or any language. Extract each key field with "
-    "its exact value and its unit of measure."
-    "\nField names: always use canonical English snake_case column names, mapping "
-    "from the original label. Common mappings include:\n"
-    "- 'اسم العميل' / 'العميل' -> customer_name\n"
-    "- 'رقم الطلب' / 'رقم امر الشراء' / 'رقم الاذن' -> order_number\n"
-    "- 'التاريخ' / 'تاريخ الطلب' -> order_date\n"
-    "- 'تاريخ التسليم' -> delivery_date\n"
-    "- 'الكمية' / 'العدد' -> quantity\n"
-    "- 'سعر الوحدة' -> unit_price\n"
-    "- 'الاجمالي' / 'المجموع' / 'الإجمالي' -> total_amount\n"
-    "- 'المتجر' / 'المستودع' / 'المخزن' -> store\n"
-    "- 'العنوان' -> address\n"
-    "- 'الهاتف' / 'الجوال' -> phone\n"
-    "- 'خصم' -> discount, 'مجاني' / 'مجني' -> free_of_cost\n"
-    "For labels not in this list, choose the closest sensible English snake_case name."
-    "\nValues: keep 'value' exactly as written in the document; in 'value_english' "
-    "provide the English translation or transliteration of non-English values "
-    "(names, addresses, item descriptions), or repeat the value if already English."
-    "\nQuantities may be expressed in different units in different documents, "
-    "for example pieces, cases, boxes or cartons. Use the document's own labels, "
-    "column headers (e.g. 'Qty', 'UOM', 'Units', 'No. of Cases', 'الكمية', 'الوحدة') "
-    "and packaging or packing-list notes to decide whether a quantity is in pieces, "
-    "cases or another unit. If the quantity is in cases and the number of pieces "
-    "per case is stated, record the unit as e.g. 'cases (12 pieces per case)'. "
-    "If the document gives no basis to determine the unit, use 'unspecified'. "
-    "Always write units in English."
-    "\nBusiness rule: if the document's store information contains "
-    "'KW_DC1_Sanad', quantities are in pieces; record the unit as 'pieces'."
-    "\nSplit the fields by document section: everything above the line-item table "
-    "belongs in header_fields, everything below it (totals, terms, notes, "
-    "signatures) belongs in footer_fields. Report the customer-provided order "
-    "number in order_number exactly as written."
-    "\nAlso fill these top-level fields exactly as written in the document, with "
-    "an empty string when the document does not contain them:"
-    "\n- customer_name: the customer / association / company the order is "
-    "addressed to (e.g. 'جمعية مدينة سعد التعاونية')."
-    "\n- branch: the branch / delivery site / location line (e.g. "
-    "'الي موقع 18 - فرع قطعة (9ج)') as written in the header or 'to' line."
-    "\n- order_date: the order / document date."
-    "\n- delivery_date: the delivery / supply date (e.g. 'رقم التزويد: 2026-11-12')."
-    "\n- discount_free_instructions: any instructions about discounts or "
-    "free-of-cost goods, verbatim (e.g. '5% خصم من الحساب + 8% مجاني "
-    "جرد 2026 بشعار بعد التسليم'). Empty string if none."
+    "The document may be in Arabic or any language. Fill these top-level fields "
+    "exactly as written in the document, with an empty string when the document "
+    "does not contain them:"
 )
 
 

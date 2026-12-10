@@ -1,34 +1,11 @@
 from pydantic import BaseModel, Field
 
 
-class KeyInformation(BaseModel):
-    field: str = Field(
-        description=(
-            "Canonical English column name in snake_case, e.g. 'customer_name', "
-            "'order_number', 'order_date', 'quantity', 'total_amount', 'store'. "
-            "Map the original field label (which may be in Arabic or any language) "
-            "to the closest canonical English name."
-        )
-    )
-    value: str = Field(description="Value of the extracted field as written in the document.")
-    value_english: str = Field(
-        description=(
-            "English version of the value: translate or transliterate non-English "
-            "values (e.g. Arabic names, addresses, item descriptions) into English. "
-            "If the value is already in English, repeat it unchanged."
-        )
-    )
-    unit: str = Field(
-        description=(
-            "Unit of measure of the value as stated or implied by the document context, "
-            "e.g. pieces, cases, boxes, cartons, kg, litres. Use the most specific unit "
-            "supported by the document; if a conversion is stated, include it, "
-            "e.g. 'cases (12 pieces per case)'. Use 'unspecified' when the document "
-            "gives no basis to determine the unit."
-        )
-    )
-
-
+# The annotation schema is kept minimal on purpose: the model generates the
+# annotation JSON token-by-token inside the same ocr.process call that
+# transcribes the pages, so every extra field directly adds to ocr_seconds.
+# Only the fields consumed by the header CSV (and CSV file naming) are
+# extracted; nothing else is used downstream.
 class DocumentAnnotation(BaseModel):
     document_type: str = Field(
         description="The type of the document, e.g. invoice, receipt, report, form."
@@ -70,19 +47,6 @@ class DocumentAnnotation(BaseModel):
             "Any instructions about discounts or free-of-cost goods, verbatim, "
             "e.g. '5% خصم من الحساب + 8% مجاني جرد 2026 بشعار بعد التسليم'. "
             "Empty string if the document contains none."
-        )
-    )
-    header_fields: list[KeyInformation] = Field(
-        description=(
-            "Fields found in the document header (the block at the top of the page, "
-            "before the line-item table), such as customer name, addresses, store, "
-            "order date, delivery date, order number."
-        )
-    )
-    footer_fields: list[KeyInformation] = Field(
-        description=(
-            "Fields found in the document footer (everything after the line-item "
-            "table), such as totals, taxes, payment terms, signatures, notes."
         )
     )
 
