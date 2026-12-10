@@ -126,7 +126,7 @@ ARABIC_COLUMN_MAP = {
     "sales total": "sales_total",  # plain English header
     "bar code": "barcode",
     "item description": "description",
-    "supplier ref": "item_code",
+    "supplier ref": "supplier_ref",  # MAF's only item-code column
     "qty uc": "pieces",  # UC = consumer units, i.e. pieces
     "f.pri b. tax": "price",
     "total b. tax": "total",
@@ -164,6 +164,10 @@ ARABIC_COLUMN_MAP = {
     "gr. purch. price": "unit_price",
     "net purchase price": "unit_price",
     "total net purchase price": "total_amount",
+    # English headers (Nesto Hypermarket style purchase orders)
+    "s.no": "serial_no",
+    "tot.cost": "total_cost",
+    "gross total": "total",
 }
 
 
@@ -180,10 +184,23 @@ def _normalize_arabic(name: str) -> str:
     return normalized
 
 
+# Punctuation (dots, slashes, hashes, ...) is folded to spaces so OCR header
+# variants like "Ord.Qty", "ord. qty" and "ord qty" all share one lookup key.
+_HEADER_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+
+
+def _canonical_header(name: str) -> str:
+    """Fold a column header to its lookup key: NFKC, Arabic letter/diacritic
+    folding, lowercased, punctuation replaced by spaces, whitespace squeezed
+    ("Unit.Cost" and "unit cost" both become "unit cost")."""
+    key = _HEADER_PUNCT_RE.sub(" ", _normalize_arabic(name))
+    return " ".join(key.split()).lower()
+
+
 # Lookup table with normalized, lowercased keys, built once at import time.
 # (lower() is a no-op for Arabic but makes English headers case-insensitive.)
 _NORMALIZED_COLUMN_MAP = {
-    _normalize_arabic(name).lower(): mapped for name, mapped in ARABIC_COLUMN_MAP.items()
+    _canonical_header(name): mapped for name, mapped in ARABIC_COLUMN_MAP.items()
 }
 
 
@@ -220,7 +237,7 @@ def _user_column_map() -> dict[str, str]:
                     continue
                 if header.lower() == "header":
                     continue
-                mapping[_normalize_arabic(header).lower()] = output_name
+                mapping[_canonical_header(header)] = output_name
     except (OSError, csv.Error, UnicodeDecodeError):
         return {}
     _COLUMN_MAP_CACHE = (cache_key, mapping)
@@ -229,7 +246,7 @@ def _user_column_map() -> dict[str, str]:
 
 def _map_column_name(name: str) -> str:
     normalized = unicodedata.normalize("NFKC", name).strip()
-    key = _normalize_arabic(normalized).lower()
+    key = _canonical_header(normalized)
     user_map = _user_column_map()
 
     def lookup(candidate: str) -> str:
@@ -241,9 +258,9 @@ def _map_column_name(name: str) -> str:
     if mapped:
         return mapped
     # Try without a parenthetical qualifier, e.g. "مجاني (ملي/سنه)" -> "مجاني"
-    base = key.split("(", 1)[0].strip()
-    if base and base != key:
-        mapped = lookup(base)
+    base = normalized.split("(", 1)[0].strip()
+    if base and base != normalized:
+        mapped = lookup(_canonical_header(base))
         if mapped:
             return mapped
     # Drop a currency qualifier, e.g. "اجمالي التكلفه فلس دينار" -> "اجمالي التكلفه"
@@ -444,7 +461,7 @@ HEADER_COLUMNS = [
 # combining) that may feed each fixed item column, in priority order.
 ITEM_COLUMN_SOURCES = {
     "barcode": ["barcode"],
-    "item_code": ["item_code"],
+    "item_code": ["item_code", "supplier_ref"],
     "description": ["description", "item", "items"],
     "case_quantity": [
         "required_quantity_cartons",
