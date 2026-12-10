@@ -158,6 +158,12 @@ ARABIC_COLUMN_MAP = {
     "sr.no.": "serial_no",
     "qty": "quantity",
     "amount": "total",
+    # English headers (Monoprix / SymphonyAI Retail purchase orders)
+    "quantity ordered": "required_quantity_cartons",  # ordered packs (PU type PCK)
+    "sku quantity": "required_quantity_pieces",  # total pieces = SKU/PU x packs
+    "gr. purch. price": "unit_price",
+    "net purchase price": "unit_price",
+    "total net purchase price": "total_amount",
 }
 
 
@@ -365,7 +371,9 @@ def _combine_header_rows(header_rows: list[list[str]], column_count: int) -> lis
     return names
 
 
-def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
+def _markdown_table_rows(
+    markdown: str, header_carry: dict | None = None
+) -> list[dict[str, str]] | None:
     """Parse every markdown table on the page into dict rows, independently.
 
     A page can hold several unrelated tables (date/time stamp, order info,
@@ -373,6 +381,12 @@ def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
     first table's header for everything and mislabel all later rows, so each
     contiguous table block is parsed with its own header. Callers filter out
     non-item rows afterwards.
+
+    When ``header_carry`` (a dict) is given, the header of the last
+    multi-row table is remembered across calls: multi-page documents often
+    repeat an item table on later pages without its header row, and those
+    continuation rows reuse the remembered header so they keep their column
+    labels instead of falling back to generic ``column_N`` names.
     """
     lines = markdown.splitlines()
     rows: list[dict[str, str]] = []
@@ -381,10 +395,17 @@ def _markdown_table_rows(markdown: str) -> list[dict[str, str]] | None:
         if not parsed_tables:
             continue
         for header_rows, body_cells in parsed_tables:
-            if not header_rows or not body_cells:
+            if not body_cells:
                 continue
-            column_count = max(len(row) for row in header_rows)
-            header = _combine_header_rows(header_rows, column_count)
+            if header_rows:
+                column_count = max(len(row) for row in header_rows)
+                header = _combine_header_rows(header_rows, column_count)
+                if header_carry is not None and len(body_cells) >= 3:
+                    header_carry["header"] = header
+            else:
+                # Continuation of a table started on an earlier page: reuse
+                # the last remembered header, if any.
+                header = list((header_carry or {}).get("header") or [])
             for cells in body_cells:
                 rows.append(
                     {
@@ -534,8 +555,11 @@ def _pick(row: dict[str, str], names: list[str]) -> str:
 def transcription_to_csv(transcription: Transcription) -> str:
     """Fixed-schema line-items CSV: one row per ordered item across all pages."""
     rows: list[dict[str, str]] = []
+    # Pages often continue the item table without repeating its header row;
+    # carry the last multi-row header across pages so those rows stay keyed.
+    header_carry: dict = {}
     for page in transcription.pages:
-        table_rows = _markdown_table_rows(page.markdown)
+        table_rows = _markdown_table_rows(page.markdown, header_carry)
         if table_rows:
             for row in table_rows:
                 row["page"] = str(page.index + 1)
@@ -1027,6 +1051,12 @@ def _parse_table_block(block_lines: list[str]) -> list[tuple[list[list[str]], li
     or an item table whose header row has no separator line under it).
     Each separator row starts a new table; a text row immediately followed by
     a data row also starts a new table.
+
+    A block whose lines before the first separator are data rows (or which
+    starts with the separator outright) is a continuation of a table that
+    started on an earlier page: the OCR repeats the carried-over rows with
+    no header. Such tables are returned with an empty header_rows list so
+    callers can reuse the header of the table they continue.
     """
     def parse_line(line: str) -> list[str]:
         stripped = line.strip().removeprefix("|").removesuffix("|")
@@ -1036,17 +1066,41 @@ def _parse_table_block(block_lines: list[str]) -> list[tuple[list[list[str]], li
         cells = parse_line(line)
         return any(cells) and not re.search(r"\d", line)
 
+    def _looks_like_data_row(line: str) -> bool:
+        """Mostly numeric cells -> a data row, not a (possibly garbled)
+        header label row. Headers can pick up stray digits from OCR noise
+        (e.g. "Purchse Tota1"), so a bare digit search is not enough."""
+        cells = [cell.strip() for cell in parse_line(line)]
+        non_empty = [cell for cell in cells if cell]
+        # Label/value info tables (e.g. | التاريخ | 25032026 |) are two-cell
+        # rows with one numeric cell; real item rows are wide.
+        if len(non_empty) < 3:
+            return False
+        numeric = sum(
+            1 for cell in non_empty if re.fullmatch(r"[-+]?[\d.,]+%?", cell)
+        )
+        return numeric * 2 >= len(non_empty)
+
     sep_indexes = [
         i for i, line in enumerate(block_lines) if SEPARATOR_RE.match(line)
     ]
-    if not sep_indexes or sep_indexes[0] == 0:
+    if not sep_indexes:
         return None
 
+    pre_lines = block_lines[: sep_indexes[0]]
+    continuation = all(_looks_like_data_row(line) for line in pre_lines if line.strip())
+    if continuation:
+        header_rows: list[list[str]] = []
+    else:
+        header_rows = [parse_line(line) for line in pre_lines]
+        pre_lines = []
+
     tables: list[tuple[list[list[str]], list[list[str]]]] = []
-    header_rows = [parse_line(line) for line in block_lines[: sep_indexes[0]]]
     for n, sep_idx in enumerate(sep_indexes):
         seg_end = sep_indexes[n + 1] if n + 1 < len(sep_indexes) else len(block_lines)
         segment = block_lines[sep_idx + 1 : seg_end]
+        if n == 0 and pre_lines:
+            segment = pre_lines + segment
 
         # Digit-free, non-empty lines just before the next separator belong to
         # the next table (adjacent tables share no blank line).
@@ -1086,6 +1140,10 @@ def _parse_table_block(block_lines: list[str]) -> list[tuple[list[list[str]], li
                 and i + 1 < len(segment)
                 and re.search(r"\d", segment[i + 1])
             ):
+                # Only tables with a real header start here (the text-row
+                # rule); a headerless fragment at this point is a mid-block
+                # split (e.g. a totals row after an empty row), not a page
+                # continuation, so drop it as before.
                 if header_rows and body:
                     tables.append((header_rows, body))
                 header_rows = [parse_line(segment[i])]
@@ -1094,7 +1152,7 @@ def _parse_table_block(block_lines: list[str]) -> list[tuple[list[list[str]], li
                 continue
             body.append(parse_line(segment[i]))
             i += 1
-        if header_rows and body:
+        if body:
             tables.append((header_rows, body))
         header_rows = next_header_rows
     return tables or None
@@ -1117,6 +1175,8 @@ def canonicalize_table_columns(pages: list[dict]) -> None:
             if not parsed_tables:
                 continue
             for header_rows, body_rows in parsed_tables:
+                if not header_rows:
+                    continue  # continuation table: no header to canonicalize
                 column_count = max(len(row) for row in header_rows)
                 names = _combine_header_rows(header_rows, column_count)
                 parsed.append((page, start, end, header_rows, body_rows, names))

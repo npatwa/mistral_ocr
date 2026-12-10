@@ -25,8 +25,11 @@ def _collect_table_rows(transcription: Transcription) -> list[dict[str, str]]:
     from .csv_convert import _markdown_table_rows
 
     rows: list[dict[str, str]] = []
+    # Mirror transcription_to_csv's header carry so continuation pages produce
+    # the same rows in the same order (translation indices must stay aligned).
+    header_carry: dict = {}
     for page in transcription.pages:
-        table_rows = _markdown_table_rows(page.markdown)
+        table_rows = _markdown_table_rows(page.markdown, header_carry)
         if table_rows:
             rows.extend(table_rows)
     return rows
