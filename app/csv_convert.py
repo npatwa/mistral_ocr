@@ -424,6 +424,13 @@ def _markdown_table_rows(
                 # the last remembered header, if any.
                 header = list((header_carry or {}).get("header") or [])
             for cells in body_cells:
+                if not header_rows and header and len(cells) != len(header):
+                    # The carried header's names are applied by position, so
+                    # a continuation row that lost (or gained) cells — OCR
+                    # often skips columns that are empty for that row — would
+                    # shift every later cell into the wrong column. Re-align
+                    # by content before building the dict.
+                    cells = _align_continuation_row(cells, header)
                 rows.append(
                     {
                         (header[i] if i < len(header) and header[i] else f"column_{i + 1}"): (
@@ -433,6 +440,133 @@ def _markdown_table_rows(
                     }
                 )
     return rows or None
+
+
+# Content anchors used to re-align a headerless continuation row whose cell
+# count no longer matches the carried header.
+_ALIGN_BARCODE_RE = re.compile(r"^\d{12,14}$")
+_ALIGN_SERIAL_RE = re.compile(r"^\d{1,4}$")
+_ALIGN_ITEM_CODE_RE = re.compile(r"^\d{3,12}$")
+_ALIGN_MIN_DESCRIPTION_LETTERS = 4
+
+
+def _align_continuation_row(cells: list[str], header: list[str]) -> list[str]:
+    """Re-align a continuation row whose cell count drifted from its header.
+
+    When a table continues on a later page without repeating its header, the
+    OCR often omits the columns that are empty for that row (Nesto PO
+    4533564231: ``S``/``St.Bin``/``Vendor Ref.`` are blank on the page-2
+    item, so the row arrives with 13 cells against a 16-name carried header
+    and positional mapping shifts every later cell into the wrong column).
+
+    Anchor the unambiguous cells onto their carried header positions — a
+    12-14 digit run is the barcode, the cell with the most letters is the
+    description, a small leading integer is the serial number and a bare
+    digit run before the description is the item code — then distribute the
+    remaining cells over the remaining header slots in order, split around
+    the description/barcode anchors. Falls back to the positional layout
+    when an anchor cannot be found (e.g. totals rows such as
+    ``Item Count: 20``).
+    """
+    if len(header) < 3 or len(cells) >= len(header):
+        return cells
+    stripped = [(cell or "").strip() for cell in cells]
+    roles: dict[str, int] = {}
+    for idx, name in enumerate(header):
+        key = (_map_column_name(name or "") or "").strip().lower()
+        if key in ("barcode", "description", "item", "items", "serial_no", "item_code"):
+            roles.setdefault(
+                "description" if key in ("item", "items") else key, idx
+            )
+    if "barcode" not in roles or "description" not in roles:
+        return cells
+
+    aligned = [""] * len(header)
+    used = [False] * len(cells)
+
+    def place(cell_idx: int, header_idx: int) -> None:
+        aligned[header_idx] = stripped[cell_idx]
+        used[cell_idx] = True
+
+    # Barcode: a 12-14 digit run is unambiguous.
+    barcode_cell = next(
+        (i for i, value in enumerate(stripped) if _ALIGN_BARCODE_RE.fullmatch(value)),
+        None,
+    )
+    if barcode_cell is None:
+        return cells
+    place(barcode_cell, roles["barcode"])
+
+    # Description: the cell with the most letters.
+    def letters(text: str) -> int:
+        return sum(1 for ch in text if ch.isalpha())
+
+    desc_cell = max(
+        (
+            i
+            for i, value in enumerate(stripped)
+            if not used[i] and letters(value) >= _ALIGN_MIN_DESCRIPTION_LETTERS
+        ),
+        key=lambda i: letters(stripped[i]),
+        default=None,
+    )
+    if desc_cell is None:
+        return cells
+    place(desc_cell, roles["description"])
+
+    desc_idx = roles["description"]
+    barcode_idx = roles["barcode"]
+    first_anchor = min(desc_cell, barcode_cell)
+    last_anchor = max(desc_cell, barcode_cell)
+    first_slot = min(desc_idx, barcode_idx)
+    last_slot = max(desc_idx, barcode_idx)
+
+    # Serial number: a small integer before the description anchor.
+    if 0 <= roles.get("serial_no", -1) < first_slot:
+        serial_cell = next(
+            (
+                i
+                for i, value in enumerate(stripped[:first_anchor])
+                if not used[i] and _ALIGN_SERIAL_RE.fullmatch(value)
+            ),
+            None,
+        )
+        if serial_cell is not None:
+            place(serial_cell, roles["serial_no"])
+    # Item code: a bare digit run before the description anchor.
+    if 0 <= roles.get("item_code", -1) < first_slot:
+        item_cell = next(
+            (
+                i
+                for i, value in enumerate(stripped[:first_anchor])
+                if not used[i] and _ALIGN_ITEM_CODE_RE.fullmatch(value)
+            ),
+            None,
+        )
+        if item_cell is not None:
+            place(item_cell, roles["item_code"])
+
+    # Distribute the remaining cells over the remaining header slots in
+    # order, keeping each cell on its own side of the description/barcode
+    # anchors: cells before the first anchor fill the slots before the
+    # first anchor's column, cells between the anchors fill the slots
+    # between the anchor columns, and cells after the last anchor fill the
+    # slots after the last anchor's column.
+    for cell_range, slot_range in (
+        (range(0, first_anchor), range(0, first_slot)),
+        (range(first_anchor + 1, last_anchor), range(first_slot + 1, last_slot)),
+        (range(last_anchor + 1, len(cells)), range(last_slot + 1, len(header))),
+    ):
+        free_cells = [i for i in cell_range if not used[i]]
+        free_slots = [i for i in slot_range if not aligned[i]]
+        for cell_idx, slot_idx in zip(free_cells, free_slots):
+            aligned[slot_idx] = stripped[cell_idx]
+            used[cell_idx] = True
+    if not all(used):
+        # A leftover cell means the anchors do not explain the row's shape;
+        # keep the positional layout rather than dropping data silently.
+        return cells
+    return aligned
 
 
 # Fixed schemas requested by the user.
