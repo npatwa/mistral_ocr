@@ -98,6 +98,8 @@
       }
       table.annotation th { color: var(--muted); font-weight: 600; width: 160px; }
       #status { color: var(--muted); font-size: 13px; min-height: 18px; margin-top: 4px; }
+      #timings { color: var(--muted); font-size: 12px; margin-top: 6px; }
+      #timings span + span { margin-left: 14px; }
       .actions { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
       a.button {
         display: inline-block;
@@ -287,6 +289,7 @@
       <section class="pane" id="pane-output">
         <h2 class="pane-title">Transcription</h2>
         <div id="status"></div>
+        <div id="timings" hidden></div>
         <div id="result" hidden>
           <div id="transcription"></div>
           <h2>Document annotation</h2>

@@ -3,6 +3,7 @@ const fileInput = document.getElementById("file-input");
 const transcribeForm = document.getElementById("transcribe-form");
 const transcribeBtn = document.getElementById("transcribe-btn");
 const statusEl = document.getElementById("status");
+const timingsEl = document.getElementById("timings");
 const downloadCsvHeaderFooter = document.getElementById("download-csv-header-footer");
 const result = document.getElementById("result");
 const transcriptionEl = document.getElementById("transcription");
@@ -241,6 +242,40 @@ drop.addEventListener("drop", (event) => {
 
 fileInput.addEventListener("change", () => openViewer(fileInput.files?.[0]));
 
+// Show the pipeline stage timings (seconds) reported by the server:
+// button press -> OCR API call, Mistral OCR transcription, markdown -> CSV.
+function renderTimings(timings) {
+  if (!timingsEl) return;
+  if (!timings || typeof timings !== "object") {
+    timingsEl.hidden = true;
+    timingsEl.textContent = "";
+    return;
+  }
+  const fmt = (seconds) => {
+    const value = Number(seconds);
+    if (!Number.isFinite(value)) return null;
+    return value >= 10 ? `${value.toFixed(1)}s` : `${value.toFixed(2)}s`;
+  };
+  const stages = [
+    ["upload \u2192 OCR call", timings.preprocess_seconds],
+    ["Mistral OCR", timings.ocr_seconds],
+    ["CSV conversion", timings.csv_seconds],
+  ];
+  const parts = stages
+    .map(([label, value]) => {
+      const text = fmt(value);
+      return text ? `<span>${label}: <strong>${text}</strong></span>` : null;
+    })
+    .filter(Boolean);
+  if (!parts.length) {
+    timingsEl.hidden = true;
+    timingsEl.textContent = "";
+    return;
+  }
+  timingsEl.innerHTML = `\u23F1 ${parts.join("")}`;
+  timingsEl.hidden = false;
+}
+
 function renderAnnotation(annotation) {
   annotationTable.innerHTML = "";
   const rows = [
@@ -306,6 +341,7 @@ transcribeForm.addEventListener("submit", async (event) => {
   const rangeText = partial ? ` (pages ${start}\u2013${end})` : "";
   statusEl.textContent = `Uploading and transcribing "${file.name}"${rangeText}\u2026 this can take a moment.`;
   result.hidden = true;
+  timingsEl.hidden = true;
 
   try {
     const body = new FormData();
@@ -332,6 +368,7 @@ transcribeForm.addEventListener("submit", async (event) => {
     statusEl.textContent = data.page_start
       ? `Done: pages ${data.page_start}\u2013${data.page_end} (${data.page_count} page(s)) transcribed.`
       : `Done: ${data.page_count} page(s) transcribed.`;
+    renderTimings(data.timings);
     result.hidden = false;
     refreshHistory();
   } catch (error) {

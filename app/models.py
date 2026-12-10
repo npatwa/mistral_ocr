@@ -104,6 +104,12 @@ class Transcription(BaseModel):
     # (1-based, inclusive). None when the whole document was processed.
     page_start: int | None = None
     page_end: int | None = None
+    # Wall-clock durations (seconds) of the pipeline stages, measured per
+    # transcription: "preprocess_seconds" (button press -> Mistral OCR API
+    # call, incl. upload/page slicing), "ocr_seconds" (Mistral OCR API
+    # transcription, incl. image-retry passes) and "csv_seconds"
+    # (markdown/JSON -> CSV conversion).
+    timings: dict[str, float] | None = None
 
 
 ALLOWED_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
