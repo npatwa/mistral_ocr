@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from mistralai import DocumentURLChunk, ImageURLChunk, Mistral
@@ -129,7 +130,12 @@ def _render_pdf_pages(content: bytes, dpi: int = 200) -> list[tuple[bytes, float
 
 
 def _retry_pages_as_images(
-    client: Mistral, content: bytes, pages: list[dict], file_name: str, annotation
+    client: Mistral,
+    content: bytes,
+    pages: list[dict],
+    file_name: str,
+    annotation,
+    timings: dict[str, float] | None = None,
 ) -> bool:
     """Re-OCR poor pages as high-DPI images.
 
@@ -142,12 +148,30 @@ def _retry_pages_as_images(
     (item rows, quantity rows) — equal rows with more quantity-bearing rows
     also wins when the original carried no quantities — so this can only
     improve things. Blank scan pages (ink under the threshold) are skipped.
+
+    The per-page OCR API calls are independent, so they run in parallel
+    (scanned multi-page orders otherwise pay one full API round trip per
+    page, sequentially). Results are applied in page order afterwards, so
+    the merge/scoring logic is unchanged.
     """
+    retry_started = time.perf_counter()
+
+    def finish_timing(retried: int, changed: bool) -> bool:
+        if timings is not None:
+            timings["retry_ocr_seconds"] = round(
+                time.perf_counter() - retry_started, 3
+            )
+            timings["retry_pages"] = float(retried)
+        return changed
+
     rendered = _render_pdf_pages(content)
     if not rendered:
-        return False
-    changed = False
-    for page in pages:
+        return finish_timing(0, False)
+
+    # Phase 1: pick the pages worth re-OCRing.
+    candidates: list[tuple[int, int, str]] = []  # (position, page index, data uri)
+    page_scores: dict[int, tuple[int, int]] = {}
+    for position, page in enumerate(pages):
         index = page["index"]
         if index < 0 or index >= len(rendered):
             continue
@@ -162,6 +186,14 @@ def _retry_pages_as_images(
         if ink < _BLANK_INK_FRACTION:
             continue
         data_uri = "data:image/png;base64," + base64.b64encode(png).decode()
+        candidates.append((position, index, data_uri))
+        page_scores[position] = original_score
+
+    if not candidates:
+        return finish_timing(0, False)
+
+    # Phase 2: OCR all candidate pages in parallel.
+    def ocr_page(data_uri: str) -> str | None:
         try:
             retry = client.ocr.process(
                 model="mistral-ocr-latest",
@@ -169,11 +201,30 @@ def _retry_pages_as_images(
                 include_image_base64=False,
             )
         except Exception:
-            continue
+            return None
         retry_pages = retry.pages or []
         if not retry_pages:
+            return None
+        return retry_pages[0].markdown or ""
+
+    workers = min(4, len(candidates))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        image_markdowns = list(
+            pool.map(ocr_page, [data_uri for _, _, data_uri in candidates])
+        )
+
+    # Phase 3: apply the results in page order (merge preferred, replace
+    # fallback — unchanged logic).
+    changed = False
+    retried = 0
+    for (position, _index, _data_uri), markdown in zip(
+        candidates, image_markdowns
+    ):
+        if markdown is None:
             continue
-        markdown = retry_pages[0].markdown or ""
+        retried += 1
+        page = pages[position]
+        rows, qty_rows = page_scores[position]
         # Prefer a surgical merge: the PDF pass usually reads the Arabic
         # text, prices and totals cleanly and only loses a whole column
         # group (e.g. the co-op orders' الكميات المطلوبة), while the image
@@ -202,7 +253,7 @@ def _retry_pages_as_images(
         try:
             image_score = _row_scores(file_name, [original], annotation)
             img_rows, img_qty = image_score
-            orig_rows, orig_qty = original_score
+            orig_rows, orig_qty = rows, qty_rows
             better = img_rows > orig_rows or (
                 img_qty > orig_qty and img_rows >= orig_rows - 2
             )
@@ -211,7 +262,7 @@ def _retry_pages_as_images(
         if better:
             page["markdown"] = markdown
             changed = True
-    return changed
+    return finish_timing(retried, changed)
 
 
 def slice_pdf_pages(
@@ -283,6 +334,11 @@ def transcribe_document(
     if isinstance(annotation, str):
         annotation = json.loads(annotation)
 
+    # Wall time of the main Mistral OCR API call (transcription + document
+    # annotation). Image-retry passes report their own timings.
+    if timings is not None:
+        timings["ocr_seconds"] = round(time.perf_counter() - ocr_started, 3)
+
     # If the PDF pass produced no item rows at all (e.g. a poor scan where the
     # item table came back as junk), or read rows but lost every quantity
     # column (co-op orders where the scan drops the الكميات المطلوبة group on
@@ -294,18 +350,15 @@ def transcribe_document(
                 _row_scores(file_name, [page], annotation) for page in pages
             )
         ):
-            _retry_pages_as_images(client, content, pages, file_name, annotation)
+            _retry_pages_as_images(
+                client, content, pages, file_name, annotation, timings
+            )
     except Exception:
         pass
 
     # Mistral OCR can emit identical Arabic tables in mirrored column order on
     # different pages; align every page to the first item table's order.
     canonicalize_table_columns(pages)
-
-    # Wall time of the Mistral OCR API work: the main transcription call plus
-    # any image-retry passes (they are OCR API calls too).
-    if timings is not None:
-        timings["ocr_seconds"] = round(time.perf_counter() - ocr_started, 3)
 
     return Transcription(
         id=uploaded.id,
