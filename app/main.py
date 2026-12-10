@@ -184,10 +184,11 @@ async def transcribe(
             else ""
         )
         logger.info(
-            "Transcribed %s: %d page(s) in %.1fs (OCR API time %.1fs%s)",
+            "Transcribed %s: %d page(s) in %.1fs (upload %.1fs, OCR API time %.1fs%s)",
             file.filename,
             transcription.page_count,
             time.perf_counter() - request_started,
+            timings.get("upload_seconds", 0.0),
             timings.get("ocr_seconds", 0.0),
             retry_note,
         )

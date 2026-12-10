@@ -307,12 +307,19 @@ def transcribe_document(
     content: bytes,
     timings: dict[str, float] | None = None,
 ) -> Transcription:
+    # Upload + signed-URL round trips sit between the endpoint's
+    # preprocess timer and the OCR timer, so record them separately:
+    # for large scans this is seconds of wall time that used to be
+    # invisible in the reported breakdown.
+    upload_started = time.perf_counter()
     uploaded = client.files.upload(
         file={"file_name": file_name, "content": content},
         purpose="ocr",
     )
 
     signed_url = client.files.get_signed_url(file_id=uploaded.id)
+    if timings is not None:
+        timings["upload_seconds"] = round(time.perf_counter() - upload_started, 3)
 
     ocr_started = time.perf_counter()
     ocr_response = client.ocr.process(
