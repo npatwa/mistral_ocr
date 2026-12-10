@@ -13,7 +13,7 @@ TRANSLATE_PROMPT = (
     "convert them to Western digits), product codes, order numbers, dates and "
     "currency codes unchanged. Do not translate keys, only values.\n"
     "Respond with ONLY a JSON object, no markdown, of this exact shape:\n"
-    '{"fields": {"header_fields.0": "English value", ...}, '
+    '{"fields": {"annotation.customer_name": "English value", ...}, '
     '"rows": [{"row": 0, "values": {"<column name>": "English cell", ...}}, ...]}\n'
     "The fields keys and the row column names must be copied exactly from the "
     "input. Every input field and every table row must appear in the output.\n\n"
@@ -56,12 +56,6 @@ def translate_transcription(
     annotation = transcription.annotation
     fields: dict[str, str] = {}
     if annotation:
-        for i, item in enumerate(annotation.header_fields):
-            if contains_arabic(item.value):
-                fields[f"header_fields.{i}"] = item.value
-        for i, item in enumerate(annotation.footer_fields):
-            if contains_arabic(item.value):
-                fields[f"footer_fields.{i}"] = item.value
         for key in (
             "customer_name",
             "branch",

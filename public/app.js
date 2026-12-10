@@ -286,25 +286,16 @@ function renderTimings(timings) {
 function renderAnnotation(annotation) {
   annotationTable.innerHTML = "";
   const rows = [
+    ["Order number", annotation?.order_number],
+    ["Customer", annotation?.customer_name],
+    ["Branch", annotation?.branch],
+    ["Order date", annotation?.order_date],
+    ["Delivery date", annotation?.delivery_date],
+    ["Discount / free-of-cost", annotation?.discount_free_instructions],
     ["Document type", annotation?.document_type],
     ["Language", annotation?.language],
     ["Title", annotation?.title],
     ["Summary", annotation?.summary],
-    [
-      "Key information",
-      (annotation?.key_information ?? [])
-        .map((item) => {
-          let text = `${item.field}: ${item.value}`;
-          if (item.value_english && item.value_english !== item.value) {
-            text += ` — ${item.value_english}`;
-          }
-          if (item.unit && item.unit !== "unspecified") {
-            text += ` (${item.unit})`;
-          }
-          return text;
-        })
-        .join("\n"),
-    ],
   ];
   for (const [label, value] of rows) {
     const tr = document.createElement("tr");
