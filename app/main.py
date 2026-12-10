@@ -66,6 +66,29 @@ def _store_dir(transcription_id: str) -> Path:
     return directory
 
 
+def _transcript_markdown(transcription) -> str:
+    """The raw per-page transcribed markdown, one `--- Page N ---` section
+    per transcribed page. N is the page's number in the *source* document,
+    so page-range transcriptions are still reviewable in context."""
+    first = transcription.page_start or 1
+    sections = [
+        f"--- Page {first + page.index} ---\n\n{(page.markdown or '').strip()}"
+        for page in transcription.pages
+    ]
+    return "\n\n".join(sections) + "\n"
+
+
+def _archive_transcript(store: Path, transcription) -> None:
+    """Save the transcribed markdown next to the archived original upload
+    (it otherwise lives only in memory and is lost when the server exits)."""
+    try:
+        (store / "transcript.md").write_text(
+            _transcript_markdown(transcription), encoding="utf-8"
+        )
+    except OSError as error:
+        logger.warning("Could not save transcribed markdown: %s", error)
+
+
 def _read_metadata(store: Path) -> dict:
     try:
         data = json.loads((store / "metadata.json").read_text(encoding="utf-8"))
@@ -235,6 +258,7 @@ async def transcribe(
     try:
         store = _store_dir(transcription.id)
         (store / _safe_component(file.filename)).write_bytes(original_bytes)
+        _archive_transcript(store, transcription)
         _write_metadata(
             store,
             {
