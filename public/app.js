@@ -257,7 +257,8 @@ function renderTimings(timings) {
     return value >= 10 ? `${value.toFixed(1)}s` : `${value.toFixed(2)}s`;
   };
   const stages = [
-    ["upload \u2192 OCR call", timings.preprocess_seconds],
+    ["button \u2192 upload", timings.preprocess_seconds],
+    ["file upload + signed URL", timings.upload_seconds],
     ["Mistral OCR", timings.ocr_seconds],
   ];
   if (timings.retry_pages > 0 && timings.retry_ocr_seconds != null) {
