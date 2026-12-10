@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -143,6 +144,10 @@ async def transcribe(
             detail="Unsupported file type. Use PDF, PNG, JPEG, WebP or GIF.",
         )
 
+    # Stage timing 1/3 starts when the transcribe request (button press)
+    # arrives and stops right before the Mistral OCR API is called.
+    request_started = time.perf_counter()
+
     content = await file.read()
     original_bytes = content  # archived before any page-range slicing
 
@@ -165,12 +170,19 @@ async def transcribe(
         transcription_page_start = None
         transcription_page_end = None
 
+    timings: dict[str, float] = {}
+    ocr_call_started = time.perf_counter()
     try:
-        transcription = transcribe_document(client, file.filename, content)
+        transcription = transcribe_document(client, file.filename, content, timings)
         transcription.page_start = transcription_page_start
         transcription.page_end = transcription_page_end
+        timings["preprocess_seconds"] = round(ocr_call_started - request_started, 3)
         logger.info(
-            "Transcribed %s: %d page(s)", file.filename, transcription.page_count
+            "Transcribed %s: %d page(s) in %.1fs (OCR API time %.1fs)",
+            file.filename,
+            transcription.page_count,
+            time.perf_counter() - request_started,
+            timings.get("ocr_seconds", 0.0),
         )
     except SDKError as error:
         logger.error(
@@ -187,6 +199,14 @@ async def transcribe(
             logger.info("Translated Arabic content for %s", file.filename)
     except (SDKError, ValueError) as error:
         logger.warning("Translation pass skipped: %s", error)
+    # Stage timing 3/3: converting the transcribed markdown/JSON to the
+    # fixed-schema CSVs (run once here so the duration can be shown with the
+    # result; the download endpoints regenerate the CSVs on demand).
+    csv_started = time.perf_counter()
+    transcription_to_csv(transcription)
+    timings["csv_seconds"] = round(time.perf_counter() - csv_started, 3)
+    transcription.timings = timings
+
     transcriptions[transcription.id] = transcription
     history_entry = {
         "file_name": file.filename,
@@ -195,6 +215,7 @@ async def transcribe(
         "page_count": transcription.page_count,
         "transcribed_at": transcription.created_at,
         "transcription_id": transcription.id,
+        "timings": timings,
     }
     _record_history(history_entry)
 
@@ -215,6 +236,7 @@ async def transcribe(
                 "page_end": transcription_page_end,
                 "page_count": transcription.page_count,
                 "transcribed_at": transcription.created_at,
+                "timings": timings,
                 "ratings": {},
             },
         )

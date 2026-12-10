@@ -2,6 +2,7 @@ import base64
 import csv
 import io
 import json
+import time
 from datetime import datetime, timezone
 
 from mistralai import DocumentURLChunk, ImageURLChunk, Mistral
@@ -250,7 +251,10 @@ def slice_pdf_pages(
 
 
 def transcribe_document(
-    client: Mistral, file_name: str, content: bytes
+    client: Mistral,
+    file_name: str,
+    content: bytes,
+    timings: dict[str, float] | None = None,
 ) -> Transcription:
     uploaded = client.files.upload(
         file={"file_name": file_name, "content": content},
@@ -259,6 +263,7 @@ def transcribe_document(
 
     signed_url = client.files.get_signed_url(file_id=uploaded.id)
 
+    ocr_started = time.perf_counter()
     ocr_response = client.ocr.process(
         model="mistral-ocr-latest",
         document=DocumentURLChunk(document_url=signed_url.url),
@@ -296,6 +301,11 @@ def transcribe_document(
     # Mistral OCR can emit identical Arabic tables in mirrored column order on
     # different pages; align every page to the first item table's order.
     canonicalize_table_columns(pages)
+
+    # Wall time of the Mistral OCR API work: the main transcription call plus
+    # any image-retry passes (they are OCR API calls too).
+    if timings is not None:
+        timings["ocr_seconds"] = round(time.perf_counter() - ocr_started, 3)
 
     return Transcription(
         id=uploaded.id,
