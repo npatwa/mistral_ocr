@@ -66,6 +66,18 @@ def _store_dir(transcription_id: str) -> Path:
     return directory
 
 
+def _store_generated_csv(store: Path, file_name: str, content: str) -> None:
+    """Keep a generated CSV next to the archived original upload so the
+    transcription quality can be reviewed (and improved) later, whether or
+    not the user ever downloads it."""
+    try:
+        csv_path = store / _safe_component(file_name)
+        if not csv_path.exists() or csv_path.read_text(encoding="utf-8") != content:
+            csv_path.write_text(content, encoding="utf-8")
+    except OSError as error:
+        logger.warning("Could not store generated CSV: %s", error)
+
+
 def _transcript_markdown(transcription) -> str:
     """The raw per-page transcribed markdown, one `--- Page N ---` section
     per transcribed page. N is the page's number in the *source* document,
@@ -232,9 +244,11 @@ async def transcribe(
         logger.warning("Translation pass skipped: %s", error)
     # Stage timing 3/3: converting the transcribed markdown/JSON to the
     # fixed-schema CSVs (run once here so the duration can be shown with the
-    # result; the download endpoints regenerate the CSVs on demand).
+    # result and both CSVs can be archived immediately; the download
+    # endpoints regenerate the CSVs on demand).
     csv_started = time.perf_counter()
-    transcription_to_csv(transcription)
+    items_csv = transcription_to_csv(transcription)
+    header_csv = transcription_to_header_csv(transcription)
     timings["csv_seconds"] = round(time.perf_counter() - csv_started, 3)
     transcription.timings = timings
 
@@ -250,8 +264,8 @@ async def transcribe(
     }
     _record_history(history_entry)
 
-    # Archive the original upload next to the CSVs that will be generated
-    # for it, together with a metadata file for later quality review. The
+    # Archive the original upload together with the transcribed markdown,
+    # both generated CSVs and a metadata file for later quality review. The
     # upload is kept under its own (filesystem-safe) file name so the
     # archive folder is immediately recognizable; the bytes are exactly
     # what was uploaded (captured before any page-range slicing).
@@ -259,6 +273,9 @@ async def transcribe(
         store = _store_dir(transcription.id)
         (store / _safe_component(file.filename)).write_bytes(original_bytes)
         _archive_transcript(store, transcription)
+        base_name = csv_base_name(transcription)
+        _store_generated_csv(store, f"{base_name}_items.csv", items_csv)
+        _store_generated_csv(store, f"{base_name}_header.csv", header_csv)
         _write_metadata(
             store,
             {
@@ -295,15 +312,9 @@ def download(transcription_id: str, request: Request):
         csv_content = transcription_to_csv(transcription)
         file_name = f"{base_name}_items.csv"
 
-    # Keep the generated CSV next to the archived original PDF so the
-    # transcription quality can be reviewed (and improved) later.
-    try:
-        store = _store_dir(transcription_id)
-        csv_path = store / _safe_component(file_name)
-        if not csv_path.exists() or csv_path.read_text(encoding="utf-8") != csv_content:
-            csv_path.write_text(csv_content, encoding="utf-8")
-    except OSError as error:
-        logger.warning("Could not store generated CSV: %s", error)
+    # Keep the generated CSV next to the archived original PDF (it is also
+    # archived at transcription time; this refreshes it if the CSV changed).
+    _store_generated_csv(_store_dir(transcription_id), file_name, csv_content)
 
     return Response(
         content=csv_content,
