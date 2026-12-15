@@ -5,8 +5,8 @@
 # on who issued the document. Add one row here per customer label that needs
 # a different interpretation than the app's default.
 #
-# Format (comma-separated, exactly 3 columns):
-#   customer,header,output_name
+# Format (comma-separated, 3 columns + optional 4th):
+#   customer,header,output_name[,uom_header]
 #
 #   customer    The store the PDF is addressed to, as printed in the
 #               document header. Partial names are fine: "nesto" matches
@@ -21,6 +21,17 @@
 #                 price, total_amount, total_cost, selling_price,
 #                 unit_price, required_quantity, quantity
 #
+# When a quantity column's meaning depends on ANOTHER column (e.g. the
+# row's UOM decides case vs piece), map the quantity label to `quantity`
+# (or `required_quantity`) and name the UOM label in the optional 4th
+# column. The converter then reads each row's UOM cell: CAR / PCK / Case /
+# Carton / كرتون -> case_quantity, EA / PCS / Piece / حبة -> piece_quantity.
+#
+# Example: Nesto's "Ord.Qty" is counted in the unit shown in "UOM":
+#   nesto,ord. qty,quantity,uom
+# Example: a customer whose UOM column is labelled "Pack Type":
+#   gulfmart,qty,quantity,pack type
+#
 # Precedence: this file → column_map.csv → built-in defaults. So a row here
 # overrides the global column_map.csv for that customer only.
 #
@@ -34,3 +45,6 @@
 #   nesto,unit. cost,price
 #   monoprix,quantity ordered,case_quantity
 #   monoprix,sku quantity,piece_quantity
+#
+# Quantity whose meaning depends on the row's UOM column (4-column form):
+#   nesto,ord. qty,quantity,uom

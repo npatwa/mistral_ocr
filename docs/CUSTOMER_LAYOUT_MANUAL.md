@@ -42,6 +42,37 @@ customer,header,output_name
 | `carton_quantity` | carton qty where distinct from case |
 | `price` / `unit_price` / `selling_price` | price columns |
 | `total_amount` / `total_cost` / `purchase_total` | line totals |
+| `quantity` / `required_quantity` | generic quantity — needs a UOM column (below) |
+| `uom` | the row's unit-of-measure column |
+
+### When a quantity depends on two columns (qty + UOM)
+
+Some customers print a single quantity column whose meaning changes row by
+row — the row's **UOM** cell decides whether the figure is cases or pieces.
+Handle this with the optional **4th column** of the mapping file:
+
+```
+customer,header,output_name,uom_header
+nesto,ord. qty,quantity,uom
+gulfmart,qty,quantity,pack type
+```
+
+- `header` — the customer's quantity label (e.g. `Ord.Qty`).
+- `output_name` — must be `quantity` or `required_quantity` (the generic
+  quantity slot).
+- `uom_header` — the customer's UOM label (e.g. `UOM`, `Pack Type`,
+  `الوحدات`). Its cell is read on every row.
+
+The converter then interprets each row's UOM cell:
+
+| UOM cell contains | Quantity goes to |
+|---|---|
+| CAR=..., PCK, Case, Carton, كرتون | `case_quantity` |
+| EA, Each, PCS, Piece, حبة | `piece_quantity` |
+| anything else | the store's UOM rule (`mappings.csv`), else `case_quantity` |
+
+This also handles a combined cell like `24.000 PCS` (quantity and UOM in
+one cell) and UOM labels written in Arabic.
 
 ### Matching rules
 
