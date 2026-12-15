@@ -18,7 +18,6 @@ const viewerTotal = document.getElementById("viewer-total");
 const pdfCanvas = document.getElementById("pdf-canvas");
 const pageStartInput = document.getElementById("page-start");
 const pageEndInput = document.getElementById("page-end");
-const historyList = document.getElementById("history-list");
 const rateItemsSelect = document.getElementById("rate-items");
 const rateHeaderSelect = document.getElementById("rate-header");
 const rateSaved = document.getElementById("rate-saved");
@@ -153,42 +152,17 @@ let history = [];
 let repeatResolve = null;
 
 async function refreshHistory() {
+  // The history list is no longer shown on the main page (the admin page
+  // at /admin.html covers document management); history still powers the
+  // repeat-transcription warning.
   try {
     const response = await fetch("/api/history");
     if (!response.ok) return;
     const data = await response.json();
     history = Array.isArray(data.history) ? data.history : [];
-    renderHistory();
   } catch {
     /* history is advisory only */
   }
-}
-
-function renderHistory() {
-  historyList.innerHTML = "";
-  if (!history.length) {
-    const li = document.createElement("li");
-    li.textContent = "No transcriptions yet.";
-    historyList.appendChild(li);
-    return;
-  }
-  const recent = history.slice(-10).reverse();
-  recent.forEach((entry, i) => {
-    const li = document.createElement("li");
-    if (i === 0) li.className = "recent";
-    const pages =
-      entry.page_count > 1 && entry.page_start && entry.page_end
-        ? `pages ${entry.page_start}\u2013${entry.page_end}`
-        : `page ${entry.page_start ?? 1}`;
-    const when = (entry.transcribed_at || "").slice(0, 10);
-    const stars = (rating) => (rating ? ` \u2605${rating}` : "");
-    const ratings =
-      entry.rating_items || entry.rating_header
-        ? ` \u2014 items${stars(entry.rating_items)} / header${stars(entry.rating_header)}`
-        : "";
-    li.textContent = `${entry.file_name} \u2014 ${pages} \u2014 ${when}${ratings}`;
-    historyList.appendChild(li);
-  });
 }
 
 function overlappingHistory(fileName, start, end) {
