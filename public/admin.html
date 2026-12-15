@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Document management — Customer LPO transcription</title>
+    <style>
+      :root {
+        --bg: #0f1117;
+        --panel: #181b23;
+        --border: #2a2f3d;
+        --text: #e8eaf0;
+        --muted: #9aa2b5;
+        --accent: #ff7000;
+        --ok: #4caf7d;
+        --warn: #e0a437;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+      header {
+        padding: 16px 24px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      header h1 { font-size: 18px; margin: 0; }
+      header .spacer { flex: 1; }
+      header a { color: var(--accent); font-size: 13px; text-decoration: none; }
+      header a:hover { text-decoration: underline; }
+      header span { color: var(--muted); font-size: 13px; }
+
+      .toolbar {
+        margin: 16px 24px 0;
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .toolbar input[type="search"] {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--text);
+        padding: 8px 10px;
+        min-width: 260px;
+        font-size: 13px;
+      }
+      .toolbar label {
+        font-size: 13px;
+        color: var(--muted);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      button {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--text);
+        padding: 8px 14px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button:hover { border-color: var(--accent); }
+
+      main { margin: 16px 24px 24px; }
+      .tablewrap {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--panel);
+        overflow-x: auto;
+      }
+      table { border-collapse: collapse; width: 100%; font-size: 13px; }
+      th, td {
+        text-align: left;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        vertical-align: top;
+        white-space: nowrap;
+      }
+      th {
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      tr:last-child td { border-bottom: none; }
+      td.wrap { white-space: normal; min-width: 160px; }
+      td .sub { color: var(--muted); font-size: 12px; }
+      .badge {
+        display: inline-block;
+        padding: 1px 8px;
+        border-radius: 10px;
+        font-size: 11px;
+        margin-left: 6px;
+      }
+      .badge.ok { background: rgba(76,175,125,.15); color: var(--ok); }
+      .badge.warn { background: rgba(224,164,55,.15); color: var(--warn); }
+      .stars { color: var(--accent); letter-spacing: 1px; }
+      .dl { display: flex; gap: 6px; flex-wrap: wrap; }
+      .dl a {
+        color: var(--text);
+        text-decoration: none;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 4px 8px;
+        font-size: 12px;
+      }
+      .dl a:hover { border-color: var(--accent); color: var(--accent); }
+      .empty { padding: 32px; color: var(--muted); text-align: center; }
+      #status { margin: 0 24px; color: var(--muted); font-size: 13px; min-height: 18px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Document management</h1>
+      <span>Archived transcriptions — original PDFs, CSVs, transcripts</span>
+      <div class="spacer"></div>
+      <a href="/">← Back to transcription app</a>
+    </header>
+    <div class="toolbar">
+      <input type="search" id="search" placeholder="Filter by file or customer…" />
+      <label><input type="checkbox" id="unidentified" /> Unidentified customers only</label>
+      <label><input type="checkbox" id="lowrated" /> Rated 2 or lower</label>
+      <button id="refresh" type="button">↻ Refresh</button>
+    </div>
+    <p id="status"></p>
+    <main>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date &amp; time</th>
+              <th>Original file</th>
+              <th>Customer</th>
+              <th>Pages</th>
+              <th>Ratings (items / header)</th>
+              <th>OCR (s)</th>
+              <th>Downloads</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="empty" id="empty" hidden>No transcriptions archived yet.</div>
+      </div>
+    </main>
+    <script src="/admin.js"></script>
+  </body>
+</html>
