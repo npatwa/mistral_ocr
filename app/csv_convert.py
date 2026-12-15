@@ -154,6 +154,10 @@ ARABIC_COLUMN_MAP = {
     "art code": "item_code",  # the customer's own article code
     "order qty": "required_quantity",  # counted in the UOM column (PCK = case)
     "net cost": "price",
+    "u net cost": "unit_price",  # Circle Co bilingual "صافي تكلفة الوحدة U-Net Cost"
+    "u gross cost": "base_selling_price",  # pre-discount unit cost
+    "total amount": "total_amount",
+    "المواصفات": "description",
     "net value": "total",
     # English headers (Kabayan Hypermarket style purchase orders)
     "sr.no.": "serial_no",
@@ -277,6 +281,18 @@ def _map_column_name(name: str) -> str:
         mapped = lookup(stripped)
         if mapped:
             return mapped
+    # Bilingual headers (Circle Co "الكميه Qty.", "الوحدة Unit",
+    # "الإجمالي Total Amount"): the mapping keys are single-language while
+    # OCR keeps both languages in one label. Retry with each maximal
+    # same-script run of the label on its own (Arabic runs first).
+    for run in re.findall(
+        r"[\u0600-\u06FF][\u0600-\u06FF\s]*|[a-z0-9][a-z0-9\s]*", key
+    ):
+        run = run.strip()
+        if run and run != key:
+            mapped = lookup(run)
+            if mapped:
+                return mapped
     # OCR often garbles this supplier's item-number header while keeping the
     # prefix (رقم السله / رقم السلعه / رقم السعه), so accept any variant.
     if key.startswith("رقم الس"):
