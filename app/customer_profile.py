@@ -6,7 +6,11 @@ depending on who issued the document. `customer_column_map.csv` lets the
 user record, per customer, how that customer's header labels map onto the
 app's canonical column names:
 
-    customer,header,output_name
+    customer,header,output_name[,uom_header]
+
+The optional 4th column names a second header whose cell qualifies the
+first — e.g. a generic quantity column whose case/piece meaning depends on
+the row's UOM cell (`nesto,ord. qty,quantity,uom`).
 
 - `customer`    — the customer (store) the PDF is addressed to, as printed
                   in the document header. Matched tolerantly: case,
@@ -94,7 +98,17 @@ def load_customer_profiles() -> dict[str, dict[str, str]]:
                 key = normalize_name(customer)
                 if not key:
                     continue
-                profiles.setdefault(key, {})[_canonical_header(header)] = output_name
+                entry = profiles.setdefault(key, {})
+                entry[_canonical_header(header)] = output_name
+                # Optional 4th column: a second header whose cell qualifies
+                # the first — e.g. a generic quantity column whose meaning
+                # (case vs piece) depends on the row's UOM cell. Mapping the
+                # qualifier label to the canonical `uom` name lets the
+                # converter's per-row UOM logic do the case/piece split.
+                if len(row) >= 4 and row[3].strip() and not row[3].strip().startswith("#"):
+                    uom_header = row[3].strip()
+                    if uom_header.lower() != "uom_header":
+                        entry[_canonical_header(uom_header)] = "uom"
     except (OSError, csv.Error, UnicodeDecodeError):
         return {}
     _profiles_cache = (cache_key, profiles)

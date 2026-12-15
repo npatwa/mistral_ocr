@@ -952,7 +952,11 @@ def _build_items_csv(transcription: Transcription) -> str:
                     or "كرتون" in uom_value
                     or bool(re.search(r"\bpck\b", uom_value))
                 )
-                uom_is_piece = bool(re.search(r"\bea(ch)?\b|\bpiece\b|\bpcs\b", uom_value))
+                uom_is_piece = bool(
+                    re.search(r"\bea(ch)?\b|\bpiece\b|\bpcs\b", uom_value)
+                    or "حبة" in uom_value
+                    or "قطعة" in uom_value
+                )
                 if not item["case_quantity"] and not item["piece_quantity"]:
                     if uom_is_case:
                         item["case_quantity"] = generic
