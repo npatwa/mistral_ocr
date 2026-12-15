@@ -344,6 +344,134 @@ def download(transcription_id: str, request: Request):
     )
 
 
+@app.get("/api/admin/documents")
+def admin_documents():
+    """Document management listing: one row per transcription, newest first.
+
+    Combines the transcription history with the on-disk store so archived
+    documents (original upload, transcript, both CSVs) remain downloadable
+    even after a server restart. Customer fields appear once the
+    customer-profile feature records them; they are empty otherwise.
+    """
+    documents = []
+    for entry in reversed(_load_history()):
+        tid = str(entry.get("transcription_id", ""))
+        store = STORE_DIR / _safe_component(tid)
+        meta = _read_metadata(store) if store.is_dir() else {}
+        files: dict[str, str] = {}
+        if store.is_dir():
+            for path in sorted(store.iterdir()):
+                if not path.is_file():
+                    continue
+                name = path.name
+                lowered = name.lower()
+                if lowered == "transcript.md":
+                    files["transcript"] = name
+                elif lowered == "metadata.json":
+                    continue
+                elif lowered.endswith("_items.csv"):
+                    files["items"] = name
+                elif lowered.endswith("_header.csv"):
+                    files["header"] = name
+                else:
+                    files["original"] = name
+        meta_ratings = meta.get("ratings", {})
+        documents.append(
+            {
+                "transcription_id": tid,
+                "file_name": entry.get("file_name") or meta.get("file_name", ""),
+                "transcribed_at": entry.get("transcribed_at")
+                or meta.get("transcribed_at", ""),
+                "page_start": entry.get("page_start"),
+                "page_end": entry.get("page_end"),
+                "page_count": entry.get("page_count"),
+                "customer_name": entry.get("customer_name", ""),
+                "customer_identified": entry.get("customer_identified"),
+                "customer_profile": entry.get("customer_profile", ""),
+                "timings": entry.get("timings") or meta.get("timings") or {},
+                "ratings": {
+                    "items": entry.get("rating_items")
+                    or meta_ratings.get("items"),
+                    "header": entry.get("rating_header")
+                    or meta_ratings.get("header"),
+                },
+                "files": files,
+            }
+        )
+    return {"documents": documents}
+
+
+_ORIGINAL_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+@app.get("/api/admin/documents/{transcription_id}/files/{kind}")
+def admin_download(transcription_id: str, kind: str):
+    """Download an archived document file straight from the store.
+
+    `kind` is one of: original (the uploaded PDF/image), items
+    (line-items CSV), header (order-level CSV) or transcript (the
+    transcribed markdown). Works for past transcriptions too — the files
+    are archived on disk, not held in memory.
+    """
+    store = STORE_DIR / _safe_component(transcription_id)
+    if not store.is_dir():
+        raise HTTPException(
+            status_code=404,
+            detail="No archived files for this transcription.",
+        )
+
+    if kind == "transcript":
+        path = store / "transcript.md"
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="Transcript not archived.")
+        media_type = "text/markdown; charset=utf-8"
+    elif kind in ("items", "header"):
+        suffix = "_items.csv" if kind == "items" else "_header.csv"
+        candidates = [
+            path for path in store.iterdir() if path.name.lower().endswith(suffix)
+        ]
+        if not candidates:
+            raise HTTPException(
+                status_code=404, detail=f"{kind} CSV not archived."
+            )
+        path = candidates[0]
+        media_type = "text/csv; charset=utf-8"
+    elif kind == "original":
+        candidates = [
+            path
+            for path in store.iterdir()
+            if path.is_file()
+            and path.name.lower() not in ("transcript.md", "metadata.json")
+            and not path.name.lower().endswith(("_items.csv", "_header.csv"))
+        ]
+        if not candidates:
+            raise HTTPException(
+                status_code=404, detail="Original upload not archived."
+            )
+        path = candidates[0]
+        media_type = _ORIGINAL_MEDIA_TYPES.get(
+            path.suffix.lower(), "application/octet-stream"
+        )
+    else:
+        raise HTTPException(
+            status_code=404,
+            detail="Unknown file kind. Use original, items, header or transcript.",
+        )
+
+    return Response(
+        content=path.read_bytes(),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
+    )
+
+
 @app.post("/api/rate")
 async def rate(request: Request):
     """Store the user's 1-5 quality rating for a generated CSV."""
