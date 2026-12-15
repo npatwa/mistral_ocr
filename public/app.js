@@ -209,6 +209,13 @@ refreshHistory();
 drop.addEventListener("drop", (event) => {
   const files = event.dataTransfer?.files;
   if (files && files.length > 0) {
+    if (!/\.pdf$/i.test(files[0].name)) {
+      // PDF-only app: the OCR pipeline (viewer, page range, image-retry)
+      // is built around PDFs, so don't accept anything else.
+      statusEl.textContent = "Only PDF files are supported.";
+      fileInput.value = "";
+      return;
+    }
     fileInput.files = files;
     openViewer(files[0]);
   }
@@ -286,6 +293,10 @@ transcribeForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const file = fileInput.files?.[0];
   if (!file) return;
+  if (!/\.pdf$/i.test(file.name)) {
+    statusEl.textContent = "Only PDF files are supported.";
+    return;
+  }
 
   const isPdf = /\.pdf$/i.test(file.name);
   const start = isPdf ? Math.max(1, parseInt(pageStartInput.value, 10) || 1) : 0;
