@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from mistralai import Mistral
 from mistralai.models import SDKError
 
+from .customer_profile import detect_customer_key
 from .csv_convert import (
     csv_base_name,
     transcription_to_csv,
@@ -253,8 +254,25 @@ async def transcribe(
     transcription.timings = timings
 
     transcriptions[transcription.id] = transcription
+    # Customer-layout identification: which profile (if any) matched the
+    # store the PDF is addressed to. Unidentified customers are flagged so
+    # the user can add a row to customer_column_map.csv from the backend.
+    annotation_customer = (
+        (getattr(transcription.annotation, "customer_name", "") or "")
+        if transcription.annotation
+        else ""
+    )
+    customer_profile = detect_customer_key(annotation_customer)
+    if annotation_customer and not customer_profile:
+        logger.warning(
+            "Customer %r not found in customer_column_map.csv — default column interpretation used",
+            annotation_customer,
+        )
     history_entry = {
         "file_name": file.filename,
+        "customer_name": annotation_customer,
+        "customer_identified": bool(customer_profile),
+        "customer_profile": customer_profile or "",
         "page_start": history_start,
         "page_end": history_start + transcription.page_count - 1,
         "page_count": transcription.page_count,
@@ -281,6 +299,9 @@ async def transcribe(
             {
                 "transcription_id": transcription.id,
                 "file_name": file.filename,
+                "customer_name": annotation_customer,
+                "customer_identified": bool(customer_profile),
+                "customer_profile": customer_profile or "",
                 "page_start": transcription_page_start,
                 "page_end": transcription_page_end,
                 "page_count": transcription.page_count,
