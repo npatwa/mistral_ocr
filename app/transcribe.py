@@ -16,6 +16,7 @@ from .csv_convert import (
     merge_missing_columns,
     transcription_to_csv,
 )
+from .customer_profile import activate, deactivate
 from .models import DocumentAnnotation, Transcription, TranscriptionPage
 
 # A rendered page darker than this fraction is considered a blank scan page
@@ -312,23 +313,34 @@ def transcribe_document(
     # If the PDF pass produced no item rows at all (e.g. a poor scan where the
     # item table came back as junk), or read rows but lost every quantity
     # column (co-op orders where the scan drops the الكميات المطلوبة group on
-    # later pages), retry the affected pages as high-DPI images.
+    # later pages), retry the affected pages as high-DPI images. The retry
+    # merge and the mirrored-table canonicalization both re-map column
+    # labels, so run them under the issuing customer's layout profile.
+    annotation_customer = (
+        annotation.get("customer_name", "")
+        if isinstance(annotation, dict)
+        else (getattr(annotation, "customer_name", "") or "")
+    )
+    profile_tokens = activate(annotation_customer or "")
     try:
-        if any(
-            rows == 0 or qty_rows == 0
-            for rows, qty_rows in (
-                _row_scores(file_name, [page], annotation) for page in pages
-            )
-        ):
-            _retry_pages_as_images(
-                client, content, pages, file_name, annotation, timings
-            )
-    except Exception:
-        pass
+        try:
+            if any(
+                rows == 0 or qty_rows == 0
+                for rows, qty_rows in (
+                    _row_scores(file_name, [page], annotation) for page in pages
+                )
+            ):
+                _retry_pages_as_images(
+                    client, content, pages, file_name, annotation, timings
+                )
+        except Exception:
+            pass
 
-    # Mistral OCR can emit identical Arabic tables in mirrored column order on
-    # different pages; align every page to the first item table's order.
-    canonicalize_table_columns(pages)
+        # Mistral OCR can emit identical Arabic tables in mirrored column order on
+        # different pages; align every page to the first item table's order.
+        canonicalize_table_columns(pages)
+    finally:
+        deactivate(profile_tokens)
 
     return Transcription(
         id=uploaded.id,

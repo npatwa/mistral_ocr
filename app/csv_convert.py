@@ -4,6 +4,7 @@ import re
 import unicodedata
 from pathlib import Path
 
+from .customer_profile import activate, active_profile, deactivate
 from .mappings import lookup_customer
 from .models import Transcription
 
@@ -247,12 +248,19 @@ def _user_column_map() -> dict[str, str]:
 def _map_column_name(name: str) -> str:
     normalized = unicodedata.normalize("NFKC", name).strip()
     key = _canonical_header(normalized)
+    # Per-customer interpretation wins: the same label can mean different
+    # things depending on which customer issued the document.
+    profile = active_profile() or {}
     user_map = _user_column_map()
 
     def lookup(candidate: str) -> str:
-        # The user file wins, so new supplier vocabularies can also override
-        # a built-in mapping without touching the code.
-        return user_map.get(candidate) or _NORMALIZED_COLUMN_MAP.get(candidate, "")
+        # Precedence: customer profile → global column_map.csv → built-ins,
+        # so new supplier vocabularies can be handled without touching code.
+        return (
+            profile.get(candidate)
+            or user_map.get(candidate)
+            or _NORMALIZED_COLUMN_MAP.get(candidate, "")
+        )
 
     mapped = lookup(key)
     if mapped:
@@ -603,11 +611,15 @@ ITEM_COLUMN_SOURCES = {
         "cartons",
         "cases",
         "cartons_count",
+        # A customer profile may map a label straight to the CSV column
+        # name; accept it as a last-resort source.
+        "case_quantity",
     ],
     "piece_quantity": [
         "required_quantity_pieces",
         "quantity_pieces",
         "pieces",
+        "piece_quantity",
     ],
     "price": ["selling_price", "unit_price", "base_selling_price", "price"],
     "total_amount": ["purchase_total", "total_amount", "total", "sales_total", "total_cost"],
@@ -703,8 +715,8 @@ def _pick(row: dict[str, str], names: list[str]) -> str:
     return ""
 
 
-def transcription_to_csv(transcription: Transcription) -> str:
-    """Fixed-schema line-items CSV: one row per ordered item across all pages."""
+def _build_items_csv(transcription: Transcription) -> str:
+    """Items-CSV conversion body (runs under the customer profile context)."""
     rows: list[dict[str, str]] = []
     # Pages often continue the item table without repeating its header row;
     # carry the last multi-row header across pages so those rows stay keyed.
@@ -1121,6 +1133,22 @@ def transcription_to_csv(transcription: Transcription) -> str:
     writer.writeheader()
     writer.writerows(items)
     return buffer.getvalue()
+
+
+def transcription_to_csv(transcription: Transcription) -> str:
+    """Fixed-schema line-items CSV, interpreted under the customer's layout.
+
+    The customer is read from the document annotation's header (the store
+    the PDF is addressed to); its `customer_column_map.csv` profile — if
+    one matches — reinterprets the column labels for the whole conversion.
+    """
+    annotation = transcription.annotation
+    customer = getattr(annotation, "customer_name", "") or ""
+    tokens = activate(customer)
+    try:
+        return _build_items_csv(transcription)
+    finally:
+        deactivate(tokens)
 
 
 def _page_sort_key(page: str):

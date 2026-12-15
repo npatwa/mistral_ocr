@@ -1,0 +1,36 @@
+# customer_column_map.csv — per-customer column interpretation
+#
+# Every customer prints a purchase order in its own layout: the same header
+# label can mean different things (case qty vs piece qty vs price) depending
+# on who issued the document. Add one row here per customer label that needs
+# a different interpretation than the app's default.
+#
+# Format (comma-separated, exactly 3 columns):
+#   customer,header,output_name
+#
+#   customer    The store the PDF is addressed to, as printed in the
+#               document header. Partial names are fine: "nesto" matches
+#               "Nesto Hypermarket Kuwait". Arabic names work too ("نستو").
+#               Matching ignores case, punctuation and Arabic letter
+#               variants; the longest matching profile wins.
+#   header      The label exactly as it appears in that customer's table
+#               header (e.g. "Ord.Qty", "الكمية الكرتون").
+#   output_name A canonical column name from this list:
+#                 serial_no, barcode, item_code, description,
+#                 case_quantity, piece_quantity, carton_quantity,
+#                 price, total_amount, total_cost, selling_price,
+#                 unit_price, required_quantity, quantity
+#
+# Precedence: this file → column_map.csv → built-in defaults. So a row here
+# overrides the global column_map.csv for that customer only.
+#
+# If a transcription's customer is not found in this file, it is flagged in
+# transcription_history.json ("customer_identified": false) and the default
+# interpretation is used.
+#
+# Examples (remove the leading '#' to activate):
+#   customer,header,output_name
+#   nesto,ord. qty,piece_quantity
+#   nesto,unit. cost,price
+#   monoprix,quantity ordered,case_quantity
+#   monoprix,sku quantity,piece_quantity
