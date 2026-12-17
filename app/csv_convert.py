@@ -158,6 +158,9 @@ ARABIC_COLUMN_MAP = {
     "u gross cost": "base_selling_price",  # pre-discount unit cost
     "total amount": "total_amount",
     "المواصفات": "description",
+    "ord q": "required_quantity",  # Mark & Save truncated "Ord.Qty"
+    "unit cos": "unit_price",  # Mark & Save truncated "Unit.Cos(t)"
+    "vendor ref": "supplier_ref",  # item-code fallback like MAF's Supplier Ref.
     "net value": "total",
     # English headers (Kabayan Hypermarket style purchase orders)
     "sr.no.": "serial_no",
