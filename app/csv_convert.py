@@ -45,6 +45,13 @@ ARABIC_COLUMN_MAP = {
     "رقم السلعة": "item_code",  # "item number" (سلعة/سلة OCR variants)
     "رمز السلعة": "item_code",  # "item code" (13C117 co-op layout)
     "رمز السله": "item_code",
+    "رقم": "item_code",  # bare "number" - item no. column (13C171 co-op)
+    "اسم الصنف": "description",  # item name (13C171 co-op layout)
+    "كمية مطلوبة": "required_quantity",  # quantity required (13C171)
+    "تكلفة الوحدة": "unit_price",  # unit cost (13C171)
+    "ت": "unit_price",  # OCR-truncated unit-cost header (13C171 page 9)
+    "ج شرا": "purchase_total",  # OCR-truncated ج الشراء (13C171)
+    "ج شراء": "purchase_total",  # abbreviated ج الشراء without ال (13C171)
     "سعر شراء الوحدة": "price",  # unit purchase price
     "سعر الشراء": "price",  # unit purchase price (Jabriya 13C142 layout)
     "باركود": "barcode",
@@ -620,6 +627,17 @@ HEADER_COLUMNS = [
 
 # Parsed table column names (after Arabic mapping and multi-level header
 # combining) that may feed each fixed item column, in priority order.
+# Descriptions that are pure totals labels — never real items.
+_TOTALS_LABELS = {
+    "الاجمالي",
+    "اجمالي",
+    "المجموع",
+    "مجموع",
+    "total",
+    "grand total",
+    "subtotal",
+}
+
 ITEM_COLUMN_SOURCES = {
     "barcode": ["barcode"],
     "item_code": ["item_code", "supplier_ref"],
@@ -873,6 +891,13 @@ def _build_items_csv(transcription: Transcription) -> str:
                 match = re.findall(r"\d{12,14}", item["description"])
                 if match:
                     item["barcode"] = match[-1]
+            # Shorter EANs (EAN-8/UPC-E, e.g. 13C171 Dove 59092629) also sit
+            # at the very end of the description text. Trailing-only so a
+            # size or date in the middle is never mistaken for a barcode.
+            if not item["barcode"] and item["description"]:
+                tail = re.search(r"(\d{8,11})\s*$", item["description"].strip())
+                if tail:
+                    item["barcode"] = tail.group(1)
             # Bracketed style (Kabayan): the article code prefixes the
             # description text, e.g. "[AB000119] V P JELLY PURE ORG 250 ML".
             if not item["item_code"] and item["description"]:
@@ -1105,6 +1130,13 @@ def _build_items_csv(transcription: Transcription) -> str:
             # have a numeric barcode/item code or numeric quantity/price
             # data (documents without barcodes still pass).
             if not (item["description"] or item["barcode"]):
+                continue
+            # Grand-total / summary rows printed inside or after the item
+            # table (13C171: الاجمالي | 457.420 | ...). Their description is
+            # purely a totals label, so they are page summaries, not items —
+            # even when the row carries amounts.
+            desc_label = (item["description"] or "").strip().lower()
+            if desc_label in _TOTALS_LABELS:
                 continue
             numeric = (
                 _has_digit(item["barcode"])
