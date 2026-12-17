@@ -774,6 +774,14 @@ def _build_items_csv(transcription: Transcription) -> str:
     translations = transcription.translations or {}
     row_translations = translations.get("rows", [])
     if row_translations:
+        # The English translation does not preserve the EANs printed inside
+        # the Arabic item-name cell (13C173: "كوفورت الازرق ... 6281006611078"
+        # → "Comfort Blue 3x2L 5%"). Stash the raw text so barcode
+        # extraction can still read it after the overwrite.
+        for row in rows:
+            desc = (row.get("description") or "").strip()
+            if desc and re.search(r"\d{8,}", desc):
+                row["_raw_description"] = desc
         by_index = {
             entry.get("row"): entry.get("values", {})
             for entry in row_translations
@@ -793,7 +801,9 @@ def _build_items_csv(transcription: Transcription) -> str:
         desc = (row.get("description") or "").strip()
         other_values = [
             value for key, value in row.items()
-            if key.lower() not in ("description", "page") and (value or "").strip()
+            if key.lower() not in ("description", "page")
+            and not key.startswith("_")
+            and (value or "").strip()
         ]
         if (
             desc.isdigit()
@@ -904,6 +914,19 @@ def _build_items_csv(transcription: Transcription) -> str:
                 tail = re.search(r"(\d{8,11})\s*$", item["description"].strip())
                 if tail:
                     item["barcode"] = tail.group(1)
+            # The translation pass can drop the EANs from the item-name cell
+            # entirely (13C173). Re-read them from the untouched
+            # pre-translation text stashed above.
+            if not item["barcode"]:
+                raw_desc = (row.get("_raw_description") or "").strip()
+                if raw_desc:
+                    match = re.findall(r"\d{12,14}", raw_desc)
+                    if match:
+                        item["barcode"] = match[-1]
+                    else:
+                        tail = re.search(r"(\d{8,11})\s*$", raw_desc)
+                        if tail:
+                            item["barcode"] = tail.group(1)
             # Bracketed style (Kabayan): the article code prefixes the
             # description text, e.g. "[AB000119] V P JELLY PURE ORG 250 ML".
             if not item["item_code"] and item["description"]:
@@ -939,7 +962,11 @@ def _build_items_csv(transcription: Transcription) -> str:
                 )
             ):
                 for key, value in row.items():
-                    if key.lower() in _MONEY_KEYS or key == "page":
+                    if (
+                        key.lower() in _MONEY_KEYS
+                        or key == "page"
+                        or key.startswith("_")
+                    ):
                         continue
                     value = (value or "").strip()
                     if re.fullmatch(r"\d{6,8}", value):
