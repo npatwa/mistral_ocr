@@ -117,6 +117,30 @@
       .dl a:hover { border-color: var(--accent); color: var(--accent); }
       .empty { padding: 32px; color: var(--muted); text-align: center; }
       #status { margin: 0 24px; color: var(--muted); font-size: 13px; min-height: 18px; }
+
+      #login-view {
+        max-width: 340px;
+        margin: 72px auto 0;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 28px;
+      }
+      #login-view h2 { margin: 0 0 4px; font-size: 17px; }
+      #login-view p { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+      #login-view input {
+        width: 100%;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--text);
+        padding: 9px 10px;
+        font-size: 13px;
+        margin-bottom: 12px;
+      }
+      #login-view button { width: 100%; margin-top: 4px; }
+      #login-error { color: var(--warn); font-size: 13px; min-height: 16px; margin: 0 0 10px; }
+      header button { margin-left: 8px; }
     </style>
   </head>
   <body>
@@ -125,7 +149,19 @@
       <span>Archived transcriptions — original PDFs, CSVs, transcripts</span>
       <div class="spacer"></div>
       <a href="/">← Back to transcription app</a>
+      <button id="signout" type="button" hidden>Sign out</button>
     </header>
+    <div id="login-view" hidden>
+      <h2>Admin login</h2>
+      <p>Sign in to manage archived transcriptions.</p>
+      <form id="login-form">
+        <input type="text" id="login-username" name="username" placeholder="Username" autocomplete="username" required />
+        <input type="password" id="login-password" name="password" placeholder="Password" autocomplete="current-password" required />
+        <p id="login-error"></p>
+        <button type="submit">Sign in</button>
+      </form>
+    </div>
+    <div id="admin-view" hidden>
     <div class="toolbar">
       <input type="search" id="search" placeholder="Filter by file or customer…" />
       <label><input type="checkbox" id="unidentified" /> Unidentified customers only</label>
@@ -152,6 +188,7 @@
         <div class="empty" id="empty" hidden>No transcriptions archived yet.</div>
       </div>
     </main>
+    </div>
     <script src="/admin.js"></script>
   </body>
 </html>

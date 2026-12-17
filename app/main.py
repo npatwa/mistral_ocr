@@ -1,7 +1,10 @@
 import json
+import hashlib
+import hmac
 import logging
 import os
 import re
+import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,7 +13,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("mistral-doc-app")
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from mistralai import Mistral
@@ -344,7 +347,92 @@ def download(transcription_id: str, request: Request):
     )
 
 
-@app.get("/api/admin/documents")
+# --- Admin authentication -------------------------------------------------
+#
+# The document-management page is restricted: logging in with
+# ADMIN_USERNAME / ADMIN_PASSWORD (.env) issues a signed, expiring session
+# cookie which guards every /api/admin endpoint. The link to the page is
+# not shown in the transcription UI; admins open /admin.html directly.
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin")
+if os.environ.get("ADMIN_PASSWORD") is None:
+    logger.warning(
+        "ADMIN_PASSWORD is not set; the admin login falls back to the "
+        "default password 'admin'. Set ADMIN_PASSWORD in .env."
+    )
+# Without an explicit ADMIN_SESSION_SECRET a fresh secret is drawn at
+# startup, so sessions simply end whenever the server restarts.
+_ADMIN_SESSION_SECRET = os.environ.get("ADMIN_SESSION_SECRET") or secrets.token_hex(32)
+_ADMIN_COOKIE = "admin_session"
+_ADMIN_SESSION_SECONDS = 12 * 60 * 60  # 12 hours
+
+
+def _admin_token(expires: int) -> str:
+    message = f"admin:{expires}".encode()
+    signature = hmac.new(
+        _ADMIN_SESSION_SECRET.encode(), message, hashlib.sha256
+    ).hexdigest()
+    return f"{expires}:{signature}"
+
+
+def _valid_admin_token(token: str | None) -> bool:
+    if not token or ":" not in token:
+        return False
+    expires_text, _, signature = token.partition(":")
+    try:
+        expires = int(expires_text)
+    except ValueError:
+        return False
+    if expires < time.time():
+        return False
+    expected = hmac.new(
+        _ADMIN_SESSION_SECRET.encode(),
+        f"admin:{expires}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(signature, expected)
+
+
+def _require_admin(request: Request) -> None:
+    """FastAPI dependency: reject unauthenticated admin API calls."""
+    if not _valid_admin_token(request.cookies.get(_ADMIN_COOKIE)):
+        raise HTTPException(status_code=401, detail="Admin login required.")
+
+
+@app.post("/api/admin/login")
+async def admin_login(request: Request):
+    """Verify admin credentials and set the signed session cookie."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Body must be a JSON object.")
+    username_ok = hmac.compare_digest(str(body.get("username", "")), ADMIN_USERNAME)
+    password_ok = hmac.compare_digest(str(body.get("password", "")), ADMIN_PASSWORD)
+    if not (username_ok and password_ok):
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    expires = int(time.time()) + _ADMIN_SESSION_SECONDS
+    response = JSONResponse({"ok": True})
+    response.set_cookie(
+        _ADMIN_COOKIE,
+        _admin_token(expires),
+        max_age=_ADMIN_SESSION_SECONDS,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+@app.post("/api/admin/logout")
+def admin_logout():
+    """Clear the admin session cookie."""
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(_ADMIN_COOKIE)
+    return response
+
+
+@app.get("/api/admin/documents", dependencies=[Depends(_require_admin)])
 def admin_documents():
     """Document management listing: one row per transcription, newest first.
 
@@ -411,7 +499,10 @@ _ORIGINAL_MEDIA_TYPES = {
 }
 
 
-@app.get("/api/admin/documents/{transcription_id}/files/{kind}")
+@app.get(
+    "/api/admin/documents/{transcription_id}/files/{kind}",
+    dependencies=[Depends(_require_admin)],
+)
 def admin_download(transcription_id: str, kind: str):
     """Download an archived document file straight from the store.
 

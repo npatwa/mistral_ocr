@@ -172,3 +172,28 @@ curl -s http://localhost:3000/api/history
   `ratings.items` or `ratings.header`, and feed the stored original PDF plus
   the corresponding CSV back to an AI assistant to compare, diagnose and
   improve the transcription/parsing rules.
+
+## Document management (admin page)
+
+All archived transcriptions are listed on a separate admin page at
+[`/admin.html`](http://localhost:3000/admin.html) — date & time, original
+file, customer, page range, ratings, OCR seconds and download links for the
+original PDF, both CSVs and the transcript. The page is **not linked** from
+the transcription UI; open it directly and sign in with the admin username
+and password.
+
+Credentials come from environment variables (add them to `.env`):
+
+```env
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=change-me
+# Optional: a fixed secret so admin sessions survive a server restart.
+# If unset, a fresh secret is drawn at startup and sessions end on restart.
+ADMIN_SESSION_SECRET=
+```
+
+If `ADMIN_PASSWORD` is not set it falls back to `admin` (a warning is logged
+at startup — set a real password). A successful login sets an HttpOnly,
+HMAC-signed session cookie valid for 12 hours; every `/api/admin/*` endpoint
+rejects requests without it, so the archived files are never downloadable by
+an anonymous visitor.
