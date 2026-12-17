@@ -1,10 +1,19 @@
 import json
+import logging
 import re
 
-from mistralai import Mistral, UserMessage
+from mistralai import Mistral, SDKError, UserMessage
 
 from .csv_convert import contains_arabic
 from .models import Transcription
+
+logger = logging.getLogger(__name__)
+
+# Rows per translation call. A large multi-order document (e.g. a 21-page
+# co-op PDF with 247 Arabic rows) overflows the model's output window in a
+# single call: the JSON response truncates after the first ~60 rows and the
+# remaining pages keep their raw, untranslated OCR text.
+TRANSLATE_ROW_CHUNK = 40
 
 TRANSLATE_PROMPT = (
     "You are given JSON extracted from a business document. Some values may be in "
@@ -77,23 +86,56 @@ def translate_transcription(
     if not fields and not table_input:
         return None
 
-    payload = {"fields": fields, "rows": table_input}
-    response = client.chat.complete(
-        model="mistral-small-latest",
-        messages=[
-            UserMessage(
-                content=TRANSLATE_PROMPT + json.dumps(payload, ensure_ascii=False)
+    # Translate in bounded chunks so the model's response always fits its
+    # output window. Row indices are global, so the merged result stays
+    # aligned with transcription_to_csv's row order. A chunk whose response
+    # cannot be parsed is skipped (logged) instead of losing every
+    # translation on the document.
+    chunks = [
+        table_input[start : start + TRANSLATE_ROW_CHUNK]
+        for start in range(0, len(table_input), TRANSLATE_ROW_CHUNK)
+    ] or [[]]  # fields-only documents still get their one call
+    translated_fields: dict[str, str] = {}
+    translated_rows: list = []
+    for chunk_index, chunk in enumerate(chunks):
+        payload = {
+            "fields": fields if chunk_index == 0 else {},
+            "rows": chunk,
+        }
+        try:
+            response = client.chat.complete(
+                model="mistral-small-latest",
+                messages=[
+                    UserMessage(
+                        content=TRANSLATE_PROMPT + json.dumps(payload, ensure_ascii=False)
+                    )
+                ],
             )
-        ],
-    )
-    content = response.choices[0].message.content if response.choices else ""
-    if not isinstance(content, str):
-        content = "".join(
-            part.text for part in (content or []) if hasattr(part, "text")
-        )
-    parsed = _parse_json_response(content)
+            content = (
+                response.choices[0].message.content if response.choices else ""
+            )
+            if not isinstance(content, str):
+                content = "".join(
+                    part.text for part in (content or []) if hasattr(part, "text")
+                )
+            parsed = _parse_json_response(content)
+        except (SDKError, ValueError) as error:
+            logger.warning(
+                "Translation chunk %d/%d skipped: %s",
+                chunk_index + 1,
+                len(chunks),
+                error,
+            )
+            continue
+        if chunk_index == 0 and isinstance(parsed.get("fields"), dict):
+            translated_fields.update(parsed["fields"])
+        if isinstance(parsed.get("rows"), list):
+            translated_rows.extend(parsed["rows"])
+
+    if not translated_fields and not translated_rows:
+        return None
 
     return {
-        "fields": parsed.get("fields", {}) if isinstance(parsed.get("fields"), dict) else {},
-        "rows": parsed.get("rows", []) if isinstance(parsed.get("rows"), list) else [],
+        "fields": translated_fields,
+        "rows": translated_rows,
     }
