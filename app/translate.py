@@ -54,6 +54,54 @@ def _parse_json_response(text: str) -> dict:
     return json.loads(text[start : end + 1])
 
 
+def _translate_request(client: Mistral, payload: dict) -> dict:
+    response = client.chat.complete(
+        model="mistral-small-latest",
+        messages=[
+            UserMessage(
+                content=TRANSLATE_PROMPT + json.dumps(payload, ensure_ascii=False)
+            )
+        ],
+    )
+    content = response.choices[0].message.content if response.choices else ""
+    if not isinstance(content, str):
+        content = "".join(
+            part.text for part in (content or []) if hasattr(part, "text")
+        )
+    return _parse_json_response(content)
+
+
+def _translate_rows_chunk(client: Mistral, chunk: list) -> list:
+    """Translate one chunk of rows, halving it on failure.
+
+    A chunk can still overflow the model's output window when its rows
+    carry long descriptions (one 40-row chunk of a 21-page co-op PDF
+    failed while the other six succeeded). Retrying each half keeps
+    making progress down to single rows instead of losing 40
+    translations at once.
+    """
+    try:
+        parsed = _translate_request(client, {"fields": {}, "rows": chunk})
+    except (SDKError, ValueError) as error:
+        if len(chunk) <= 1:
+            logger.warning(
+                "Translation of row %s skipped: %s",
+                chunk[0].get("row") if chunk else "?",
+                error,
+            )
+            return []
+        logger.info(
+            "Translation chunk of %d rows failed (%s); retrying as halves",
+            len(chunk),
+            error,
+        )
+        mid = len(chunk) // 2
+        return _translate_rows_chunk(client, chunk[:mid]) + _translate_rows_chunk(
+            client, chunk[mid:]
+        )
+    return parsed.get("rows", []) if isinstance(parsed.get("rows"), list) else []
+
+
 def translate_transcription(
     client: Mistral, transcription: Transcription
 ) -> dict | None:
@@ -103,29 +151,16 @@ def translate_transcription(
             "rows": chunk,
         }
         try:
-            response = client.chat.complete(
-                model="mistral-small-latest",
-                messages=[
-                    UserMessage(
-                        content=TRANSLATE_PROMPT + json.dumps(payload, ensure_ascii=False)
-                    )
-                ],
-            )
-            content = (
-                response.choices[0].message.content if response.choices else ""
-            )
-            if not isinstance(content, str):
-                content = "".join(
-                    part.text for part in (content or []) if hasattr(part, "text")
-                )
-            parsed = _parse_json_response(content)
+            parsed = _translate_request(client, payload)
         except (SDKError, ValueError) as error:
-            logger.warning(
-                "Translation chunk %d/%d skipped: %s",
-                chunk_index + 1,
-                len(chunks),
-                error,
-            )
+            if chunk_index == 0:
+                logger.warning(
+                    "Translation of annotation fields skipped: %s", error
+                )
+            if chunk:
+                # The annotation fields are dropped on retry; the rows are
+                # recovered by halving the chunk.
+                translated_rows.extend(_translate_rows_chunk(client, chunk))
             continue
         if chunk_index == 0 and isinstance(parsed.get("fields"), dict):
             translated_fields.update(parsed["fields"])

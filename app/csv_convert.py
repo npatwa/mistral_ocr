@@ -723,6 +723,12 @@ def _sell_math_quantity(
     if uom_idx is not None and uom_idx > 0:
         pack_num = _numeric_value(row[keys[uom_idx - 1]])
     if not pack_num:
+        # The UOM word may not survive the OCR or the translation pass
+        # (كرتون → "Box"), leaving no cell to anchor the adjacency lookup.
+        # The mapped uom column itself (pack size on these layouts) is the
+        # fallback anchor.
+        pack_num = _numeric_value(row.get("uom") or "")
+    if not pack_num:
         return None
     for t_idx, t_num in totals:
         candidates = list(prices)
@@ -1041,11 +1047,22 @@ def _build_items_csv(transcription: Transcription) -> str:
                 _UOM_WORD_RE.fullmatch((value or "").strip())
                 for value in row.values()
             )
+            # A quantity cell that holds no number is corrupted: either the
+            # OCR dropped the value and the UOM word slid in (Abu Halifa
+            # page 5), or the translation pass rendered the Arabic UOM
+            # "كرتون" as an unrecognized word ("Box"). Such rows stay
+            # eligible for the self-checking rescue below even when no UOM
+            # word survives, otherwise they would ship with no quantity at
+            # all.
+            quantity_cell_numeric = bool(
+                re.fullmatch(r"\d+(?:[.,]\d+)?", (header_quantity or "").strip())
+            )
+            rescue_eligible = row_has_uom_word or not quantity_cell_numeric
             price_num = _numeric_value(item["price"])
             total_num = _numeric_value(item["total_amount"])
             expected_qty = (
                 total_num / price_num
-                if row_has_uom_word and price_num and total_num
+                if rescue_eligible and price_num and total_num
                 else None
             )
             current_qty = _numeric_value(item["case_quantity"])
@@ -1054,7 +1071,7 @@ def _build_items_csv(transcription: Transcription) -> str:
                 and current_qty is not None
                 and abs(current_qty - expected_qty) <= 0.02
             )
-            if not qty_confirmed and row_has_uom_word:
+            if not qty_confirmed and rescue_eligible:
                 # Cross-validate before touching the quantity. The purchase
                 # ratio (total ÷ price) is only evidence when it is a
                 # near-integer, and even then a garbled price can produce a
