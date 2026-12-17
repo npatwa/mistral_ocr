@@ -988,6 +988,15 @@ def _build_items_csv(transcription: Transcription) -> str:
                 if combined:
                     generic = combined.group(1).strip().rstrip(",")
                     uom_value = combined.group(2).strip().lower()
+            if generic and not _has_digit(generic):
+                # The quantity cell holds a UOM word, never a number: the OCR
+                # dropped the ordered quantity and the UOM slid into its cell
+                # (Abu Halifa page-5 style), or the translation pass rendered
+                # the Arabic UOM "كرتون" as "Carton". Drop it here so no UOM
+                # word lands in a quantity column; the self-checking rescue
+                # below recovers the number from the row's own price × qty
+                # arithmetic when possible.
+                generic = ""
             if generic:
                 uom_is_case = (
                     "car=" in uom_value
