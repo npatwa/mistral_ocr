@@ -115,6 +115,8 @@ ARABIC_COLUMN_MAP = {
     "uom": "uom",
     "description product code/bar code/reference": "description",
     "ordered quantity pack loose": "required_quantity",
+    "ordered pack": "ordered_pack",  # City Hypermarket carton count (UOM = CTN:PCS/6)
+    "quantity loose": "loose_quantity",  # City Hypermarket non-carton pieces
     "unit price kd": "unit_price",
     "net amount kd": "total",
     "gross amount discount": "gross_total",
@@ -659,7 +661,14 @@ ITEM_COLUMN_SOURCES = {
         "piece_quantity",
     ],
     "price": ["selling_price", "unit_price", "base_selling_price", "price"],
-    "total_amount": ["purchase_total", "total_amount", "total", "sales_total", "total_cost"],
+    "total_amount": [
+        "purchase_total",
+        "total_amount",
+        "total",
+        "sales_total",
+        "total_cost",
+        "gross_total",  # City Hypermarket "Gross Amount Discount" line total
+    ],
 }
 
 
@@ -755,6 +764,28 @@ def _pick(row: dict[str, str], names: list[str]) -> str:
         value = lowered.get(name, "")
         if value:
             return value
+    return ""
+
+
+def _pick_loose(row: dict[str, str], names: list[str]) -> str:
+    """_pick, but also match column names merged behind a banner cell.
+
+    When the OCR fuses the document banner row with the item table's
+    header (J1 page-1 style), every column name arrives prefixed, e.g.
+    ``Branch 05 ... Page 3 of 3_Ordered Pack``. An exact match is tried
+    first, then any key ending at a word boundary with the candidate.
+    """
+    lowered = {key.lower(): (value or "").strip() for key, value in row.items()}
+    for name in names:
+        value = lowered.get(name, "")
+        if value:
+            return value
+    for key, value in lowered.items():
+        if not value:
+            continue
+        for name in names:
+            if key.endswith("_" + name) or key.endswith(" " + name):
+                return value
     return ""
 
 
@@ -1007,6 +1038,26 @@ def _build_items_csv(transcription: Transcription) -> str:
                     if number:
                         item[money_field] = number.group(0)
 
+            # City Hypermarket (J1) layout: the UOM column holds
+            # "CTN:PCS/6" (a carton of 6 pieces), "Ordered Pack" counts the
+            # ordered cartons and "Quantity Loose" any non-carton pieces.
+            # Per the customer's rule: when the UOM says CTN, Ordered Pack
+            # is the case quantity and Quantity Loose the piece quantity.
+            # (The page-3 variant merges both headers into one
+            # "Ordered Quantity Pack Loose" column that maps to
+            # required_quantity; since that UOM is a carton of pieces, the
+            # generic block below routes it to the case column via "ctn".)
+            if not item["case_quantity"] and not item["piece_quantity"]:
+                uom_cell = _pick_loose(row, ["uom"])
+                if "ctn" in uom_cell.lower():
+                    ordered_pack = _pick_loose(row, ["ordered_pack", "ordered pack"])
+                    loose_qty = _pick_loose(row, ["loose_quantity", "quantity loose"])
+                    if ordered_pack and _has_digit(ordered_pack):
+                        item["case_quantity"] = ordered_pack
+                        loose_num = _numeric_value(loose_qty)
+                        if loose_num and loose_num > 0:
+                            item["piece_quantity"] = loose_qty
+
             # A bare quantity column with no case/piece split: the row's own
             # UOM value decides first (CAR=<pack size>, "Carton of N", PCK or
             # Case means cases, EA/Piece means pieces), then the store UOM
@@ -1035,6 +1086,7 @@ def _build_items_csv(transcription: Transcription) -> str:
                     "car=" in uom_value
                     or "carton" in uom_value
                     or "case" in uom_value
+                    or "ctn" in uom_value  # City Hypermarket "CTN:PCS/6"
                     or "كرتون" in uom_value
                     or bool(re.search(r"\bpck\b", uom_value))
                 )
