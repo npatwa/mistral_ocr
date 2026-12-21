@@ -91,6 +91,21 @@ def lookup_customer(customer_name: str, branch: str) -> tuple[str, str]:
             doc_compact = _compact(doc_customer)
             if map_compact == doc_compact or map_compact in doc_compact or doc_compact in map_compact:
                 return row.get("customer_code", ""), ""
+        # The customer matches but only through rows that carry a branch
+        # key which the document's branch wording did not match (e.g. the
+        # annotation reads the location as "16 مخزن غرب
+        # عبدالله ق 3" while the row was keyed on a different
+        # branch spelling). Still return the customer's code - the
+        # customer is identified with certainty - with an empty branch
+        # code, rather than dropping both.
+        for row in load_mappings():
+            map_customer = normalize_name(row.get("customer_name"))
+            if not map_customer:
+                continue
+            map_compact = _compact(map_customer)
+            doc_compact = _compact(doc_customer)
+            if map_compact == doc_compact or map_compact in doc_compact or doc_compact in map_compact:
+                return row.get("customer_code", ""), ""
         return "", ""
 
     return best[2], best[3]
