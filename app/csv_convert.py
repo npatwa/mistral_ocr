@@ -1338,9 +1338,18 @@ def transcription_to_header_csv(transcription: Transcription) -> str:
             return translated.strip()
         return (value or "").strip()
 
-    customer_code, branch_code = lookup_customer(
-        field("customer_name"), field("branch")
-    )
+    # The user keys mappings.csv on the customer name as they know it -
+    # often the Arabic spelling printed on the PO. The translation pass
+    # rewrites the annotation into English, so try the raw extracted name
+    # first and the translated spelling only as a fallback.
+    raw_customer = (getattr(annotation, "customer_name", "") or "").strip() if annotation else ""
+    raw_branch = (getattr(annotation, "branch", "") or "").strip() if annotation else ""
+    customer_code, branch_code = lookup_customer(raw_customer, raw_branch)
+    translated_customer = field("customer_name")
+    if not customer_code and translated_customer and translated_customer != raw_customer:
+        customer_code, branch_code = lookup_customer(
+            translated_customer, field("branch")
+        )
 
     row = {
         "internal_customer_code": customer_code,
