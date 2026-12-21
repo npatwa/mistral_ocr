@@ -789,6 +789,151 @@ def _pick_loose(row: dict[str, str], names: list[str]) -> str:
     return ""
 
 
+# Look-alike characters an embedded OCR text layer uses in place of
+# barcode digits (13C173: 62810066',l1047, 0628'1006603',127).
+_EAN_LOOKALIKE_MAP = str.maketrans(
+    {
+        "l": "1", "I": "1", "i": "1", "|": "1",
+        "O": "0", "o": "0", "D": "0", "Q": "0",
+        "S": "5", "s": "5",
+        "B": "8", "b": "8",
+        "Z": "2", "z": "2",
+        "g": "9",
+        "G": "6",
+        "T": "7", "t": "7",
+    }
+)
+
+
+def _ean_token_value(token: str) -> str:
+    """Barcode digits from one text-layer token, or ``"" `` when not one.
+
+    Map look-alike letters to digits, drop every other stray character,
+    and accept the result only when it lands in EAN/ITF length range
+    (12-14 digits) with at least ten real digit characters in the token,
+    so prices, dates, phone numbers and item codes never qualify.
+    """
+    cleaned = "".join(
+        ch for ch in token.translate(_EAN_LOOKALIKE_MAP) if ch.isdigit()
+    )
+    if not 12 <= len(cleaned) <= 14:
+        return ""
+    if sum(ch.isdigit() for ch in token) < 10:
+        return ""
+    return cleaned
+
+
+def _find_code_token(
+    tokens: list[str], code: str, start: int
+) -> tuple[int, int] | None:
+    """First position at/after ``start`` where ``code`` appears as a
+    standalone token, or as two adjacent digit tokens the layer split
+    (``7 632``). Returns (token index, tokens consumed) or None."""
+    i = start
+    while i < len(tokens):
+        token = tokens[i]
+        if token.isdigit():
+            if token == code:
+                return i, 1
+            nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if nxt.isdigit() and token + nxt == code:
+                return i, 2
+        i += 1
+    return None
+
+
+def _text_layer_barcodes(
+    transcription: Transcription, rows: list[dict[str, str]]
+) -> dict[str, dict[str, str]]:
+    """Per page: item code -> barcode recovered from the PDF text layer.
+
+    Barcodes are printed inside the item-name cell, so in the text layer
+    each row's barcode-shaped tokens directly follow its item code.
+    Anchor every row's item code to its position in the token stream (in
+    table order, stitching codes the layer split across two tokens) and
+    give each anchored row the last token of the first barcode-shaped
+    run after it -- the same last-value rule used for barcodes embedded
+    in the description. Rows whose item code the layer mangled beyond
+    recognition are left untouched rather than risk a wrong barcode.
+    """
+    layer = transcription.text_layer
+    if not layer:
+        return {}
+    result: dict[str, dict[str, str]] = {}
+    for page_number in sorted(
+        {row.get("page", "") for row in rows}, key=_page_sort_key
+    ):
+        try:
+            page_index = int(page_number) - 1
+        except (TypeError, ValueError):
+            continue
+        if page_index < 0 or page_index >= len(layer):
+            continue
+        tokens = (layer[page_index] or "").split()
+        page_codes = [
+            (row.get("item_code") or "").strip()
+            for row in rows
+            if row.get("page") == page_number
+        ]
+        page_codes = [code for code in page_codes if code]
+        if len(tokens) < 6 or not page_codes:
+            continue
+        # Anchor each item code to its token position. The layer's own
+        # OCR mangles or drops some codes entirely (13C173 page 1 has no
+        # 0258 token at all), so scan forward for the earliest findable
+        # remaining code instead of requiring them in strict sequence:
+        # whatever cannot be found is skipped and its row simply gets no
+        # text-layer barcode.
+        anchors: dict[int, int] = {}
+        scan_from = 0
+        pointer = 0
+        while pointer < len(page_codes):
+            best = None
+            for code_at in range(pointer, len(page_codes)):
+                found = _find_code_token(
+                    tokens, page_codes[code_at], scan_from
+                )
+                if found is not None and (best is None or found[0] < best[0]):
+                    best = (found[0], code_at, found[1])
+            if best is None:
+                break
+            token_at, code_at, advance = best
+            anchors[code_at] = token_at
+            pointer = code_at + 1
+            scan_from = token_at + advance
+        if not anchors:
+            continue
+        ean_tokens = [
+            (i, value)
+            for i, token in enumerate(tokens)
+            if (value := _ean_token_value(token))
+        ]
+        mapping: dict[str, str] = {}
+        anchor_items = sorted(anchors.items())
+        for position, (code_at, start) in enumerate(anchor_items):
+            end = (
+                anchor_items[position + 1][1]
+                if position + 1 < len(anchor_items)
+                else len(tokens)
+            )
+            run: list[str] = []
+            previous_at = None
+            for token_at, value in ean_tokens:
+                if token_at >= end:
+                    break
+                if token_at <= start:
+                    continue
+                if previous_at is not None and token_at - previous_at > 1:
+                    break
+                run.append(value)
+                previous_at = token_at
+            if run:
+                mapping[page_codes[code_at]] = run[-1]
+        if mapping:
+            result[page_number] = mapping
+    return result
+
+
 def _build_items_csv(transcription: Transcription) -> str:
     """Items-CSV conversion body (runs under the customer profile context)."""
     rows: list[dict[str, str]] = []
@@ -848,6 +993,11 @@ def _build_items_csv(transcription: Transcription) -> str:
             continue
         merged.append(row)
     rows = merged
+
+    # Barcode digits that only the PDF text layer still holds (the OCR
+    # pass dropped every EAN from the item-name cells). Computed once per
+    # page from the row order the conversion is about to emit.
+    page_text_barcodes = _text_layer_barcodes(transcription, rows)
 
     uom_rule = _matching_uom(transcription)
     items_by_page: dict[str, list[tuple[dict[str, str], str]]] = {}
@@ -958,6 +1108,15 @@ def _build_items_csv(transcription: Transcription) -> str:
                         tail = re.search(r"(\d{8,11})\s*$", raw_desc)
                         if tail:
                             item["barcode"] = tail.group(1)
+            # Last resort: the PDF text layer captured at transcription
+            # time (13C173 scans where neither the OCR pass nor the
+            # translation kept any barcode digits).
+            if not item["barcode"]:
+                layer_barcode = page_text_barcodes.get(page_number, {}).get(
+                    (item["item_code"] or "").strip()
+                )
+                if layer_barcode:
+                    item["barcode"] = layer_barcode
             # Bracketed style (Kabayan): the article code prefixes the
             # description text, e.g. "[AB000119] V P JELLY PURE ORG 250 ML".
             if not item["item_code"] and item["description"]:

@@ -80,6 +80,12 @@ class Transcription(BaseModel):
     # transcription call), "retry_ocr_seconds" + "retry_pages" (image-retry
     # pass, when it ran) and "csv_seconds" (markdown/JSON -> CSV conversion).
     timings: dict[str, float] | None = None
+    # Raw text-layer text per PDF page (same order as ``pages``), captured
+    # at transcription time. Some scans carry a text layer whose barcode
+    # digits survive even when the OCR pass drops them from the item-name
+    # cell; the items-CSV conversion reads barcodes from here as a last
+    # resort. None for non-PDF uploads.
+    text_layer: list[str] | None = None
 
 
 ALLOWED_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
