@@ -358,6 +358,33 @@ def slice_pdf_pages(
         doc.close()
 
 
+def _pdf_text_layer(content: bytes) -> list[str] | None:
+    """Per-page raw text-layer text of a PDF, or None when unavailable.
+
+    Scanned co-op POs often embed a text layer whose barcode digits
+    survive even when the OCR pass drops them from the item-name cell
+    (13C173: every EAN missing from the markdown, all of them present in
+    the layer). The items-CSV conversion reads barcodes from this as a
+    last resort, so capture it alongside the OCR result. Any failure
+    (non-PDF upload, corrupt file, missing pymupdf) simply returns None
+    and the conversion behaves as before.
+    """
+    try:
+        import pymupdf
+    except ImportError:
+        return None
+    try:
+        doc = pymupdf.open(stream=content, filetype="pdf")
+    except Exception:
+        return None
+    try:
+        return [(doc[i].get_text() or "") for i in range(doc.page_count)]
+    except Exception:
+        return None
+    finally:
+        doc.close()
+
+
 def transcribe_document(
     client: Mistral,
     file_name: str,
@@ -446,4 +473,5 @@ def transcribe_document(
         pages=pages,
         annotation=annotation,
         created_at=datetime.now(timezone.utc).isoformat(),
+        text_layer=_pdf_text_layer(content),
     )
