@@ -332,10 +332,19 @@ transcribeForm.addEventListener("submit", async (event) => {
     if (isPdf && start) body.append("page_start", String(start));
     if (isPdf && end) body.append("page_end", String(end));
     const response = await fetch("/api/transcribe", { method: "POST", body });
-    const data = await response.json();
+    // A failed request may carry a non-JSON body (proxy pages, plain-text
+    // errors): parse tolerantly so the real message is shown instead of a
+    // confusing "Unexpected token ... is not valid JSON".
+    const rawBody = await response.text();
+    let data;
+    try {
+      data = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      data = { error: rawBody || response.statusText };
+    }
     if (!response.ok) {
       const detail = data.error || (typeof data.detail === "string" ? data.detail : null);
-      throw new Error(detail || "Transcription failed");
+      throw new Error(detail || `Transcription failed (HTTP ${response.status})`);
     }
 
     const offset = data.page_start ? data.page_start - 1 : 0;
