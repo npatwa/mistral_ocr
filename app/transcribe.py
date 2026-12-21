@@ -2,6 +2,7 @@ import base64
 import csv
 import io
 import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -10,6 +11,7 @@ from mistralai import DocumentURLChunk, ImageURLChunk, Mistral
 from mistralai.extra import response_format_from_pydantic_model
 
 from .csv_convert import (
+    ARABIC_RE,
     _has_digit,
     _markdown_table_rows,
     canonicalize_table_columns,
@@ -23,6 +25,93 @@ from .models import DocumentAnnotation, Transcription, TranscriptionPage
 # (copier produced an empty sheet) and is skipped by the image retry pass.
 _BLANK_INK_FRACTION = 0.02
 
+# Issuer keywords: a header (letterhead) line naming the company /
+# association that issues the purchase order. Arabic: شركة (company),
+# جمعية (co-op society), مؤسسة (establishment), تعاونية (cooperative),
+# التجارية (commercial)...
+_ISSUER_KEYWORD_RE = re.compile(
+    r"شركة|جمعية|مؤسسة|تعاونية|التجارية"
+    r"|\b(?:company|co|corp|corporation|inc|llc|trading|contracting|"
+    r"establishment|enterprise|hypermarket|supermarket|market|center|"
+    r"centre|group|union|society|store|stores)\b",
+    re.IGNORECASE,
+)
+
+# Letterhead lines that merely carry contact details, never the name.
+_HEADER_NOISE_RE = re.compile(
+    r"\btel\b|\bfax\b|telephone|تليفون|فاكس"
+    r"|p\.?\s*o\.?\s*box|ص\.?\s*ب|email|@|www\.|https?://",
+    re.IGNORECASE,
+)
+
+
+def _header_customer(page_markdown: str, language: str = "") -> str:
+    """Best-guess issuing customer name from the page-1 header text.
+
+    Deterministic fallback used only when the document annotation leaves
+    ``customer_name`` empty: scan the free-text lines before the first
+    markdown table (the letterhead area) for a line naming the issuing
+    company / association. Contact-detail lines and logo image markers are
+    ignored; when the document language is known, a candidate written in
+    that language wins (Arabic PO -> Arabic name, English PO -> English
+    name).
+    """
+    header_lines: list[str] = []
+    for line in page_markdown.splitlines():
+        if line.lstrip().startswith("|"):
+            break  # first table row: the letterhead area ended
+        header_lines.append(line)
+    want_arabic = bool(language) and language.strip().lower().startswith("ar")
+    best, best_key = "", (0, 0)
+    for line in header_lines:
+        text = line.strip().lstrip("#").strip()
+        if not text or text.startswith("["):
+            continue  # image markers such as "[Non-Text]" / "[Extracted image: ...]"
+        if ":" in text:
+            # "label : value" info lines (موقع التوريد : ...,
+            # Tel: ...) are never the letterhead name.
+            continue
+        if _HEADER_NOISE_RE.search(text) or not _ISSUER_KEYWORD_RE.search(text):
+            continue
+        score = 1 + (1 if bool(ARABIC_RE.search(text)) == want_arabic else 0)
+        letters = sum(1 for ch in text if ch.isalpha())
+        key = (score, min(letters, 60))
+        if key > best_key:
+            best, best_key = text, key
+    return best
+
+
+def _apply_header_customer_fallback(annotation, pages: list[dict]) -> str:
+    """Fill an empty annotation customer_name from the page-1 letterhead.
+
+    Mutates the annotation in place (dict or ``DocumentAnnotation``) and
+    returns the effective customer name for profile activation / history.
+    """
+    customer = (
+        annotation.get("customer_name", "")
+        if isinstance(annotation, dict)
+        else (getattr(annotation, "customer_name", "") or "")
+    )
+    if (customer or "").strip() or not pages:
+        return (customer or "").strip()
+    language = (
+        annotation.get("language", "")
+        if isinstance(annotation, dict)
+        else (getattr(annotation, "language", "") or "")
+    )
+    fallback = _header_customer(pages[0].get("markdown", "") or "", language or "")
+    if fallback:
+        if isinstance(annotation, dict):
+            annotation["customer_name"] = fallback
+        else:
+            try:
+                annotation.customer_name = fallback
+            except Exception:
+                pass
+        return fallback
+    return ""
+
+
 # Kept short on purpose: the annotation JSON is generated inside the same
 # ocr.process call as the page transcription, so prompt and schema size add
 # directly to the OCR step's wall time. Only the fields consumed by the
@@ -30,7 +119,11 @@ _BLANK_INK_FRACTION = 0.02
 DOCUMENT_ANNOTATION_PROMPT = (
     "The document may be in Arabic or any language. Fill these top-level fields "
     "exactly as written in the document, with an empty string when the document "
-    "does not contain them:"
+    "does not contain them. customer_name is the company / association that "
+    "ISSUES the purchase order, read from the letterhead in the header of the "
+    "first page, in the document's own language (an Arabic document gives the "
+    "Arabic name, an English document the English name); it is the store or "
+    "buyer, never the supplier or recipient the order is sent to:"
 )
 
 
@@ -320,7 +413,11 @@ def transcribe_document(
         annotation.get("customer_name", "")
         if isinstance(annotation, dict)
         else (getattr(annotation, "customer_name", "") or "")
-    )
+    ).strip()
+    if not annotation_customer:
+        # The annotation model missed the letterhead: fall back to reading
+        # the issuing customer's name from the page-1 header text.
+        annotation_customer = _apply_header_customer_fallback(annotation, pages)
     profile_tokens = activate(annotation_customer or "")
     try:
         try:

@@ -1298,9 +1298,10 @@ def _build_items_csv(transcription: Transcription) -> str:
 def transcription_to_csv(transcription: Transcription) -> str:
     """Fixed-schema line-items CSV, interpreted under the customer's layout.
 
-    The customer is read from the document annotation's header (the store
-    the PDF is addressed to); its `customer_column_map.csv` profile — if
-    one matches — reinterprets the column labels for the whole conversion.
+    The customer is read from the document annotation (the store issuing
+    the PO, from its letterhead); its `customer_column_map.csv` profile
+    — if one matches — reinterprets the column labels for the whole
+    conversion.
     """
     annotation = transcription.annotation
     customer = getattr(annotation, "customer_name", "") or ""

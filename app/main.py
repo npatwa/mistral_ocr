@@ -258,7 +258,8 @@ async def transcribe(
 
     transcriptions[transcription.id] = transcription
     # Customer-layout identification: which profile (if any) matched the
-    # store the PDF is addressed to. Unidentified customers are flagged so
+    # store issuing the PO (from the document header). Unidentified
+    # customers are flagged so
     # the user can add a row to customer_column_map.csv from the backend.
     annotation_customer = (
         (getattr(transcription.annotation, "customer_name", "") or "")
