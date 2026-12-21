@@ -22,8 +22,13 @@ class DocumentAnnotation(BaseModel):
     )
     customer_name: str = Field(
         description=(
-            "The customer / association / company the order is addressed to, "
-            "exactly as written (e.g. 'جمعية مدينة سعد التعاونية'). "
+            "The customer / company / association that issues this purchase "
+            "order, as printed in the document header (letterhead) on the "
+            "first page - the store or buyer, not the supplier the order is "
+            "sent to. Exactly as written, in the document's own language: an "
+            "Arabic PO gives the Arabic name (e.g. "
+            "'جمعية أبو حليفة التعاونية'), an English PO the "
+            "English name (e.g. 'City Hypermarket Commercial Co KSCC'). "
             "Empty string if none."
         )
     )
