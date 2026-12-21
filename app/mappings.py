@@ -27,11 +27,24 @@ def _compact(text: str) -> str:
 
 
 def load_mappings() -> list[dict[str, str]]:
+    """Load mappings.csv tolerantly.
+
+    A row with more comma-separated fields than the header (e.g. an
+    unquoted comma in a customer name) makes csv.DictReader park the
+    surplus values under the None key as a list, and missing fields come
+    back as None. Neither may crash the load - skip the surplus list and
+    coerce anything non-string to an empty string so a single malformed
+    row cannot break every transcription.
+    """
     if not MAPPINGS_FILE.exists():
         return []
     with MAPPINGS_FILE.open(newline="", encoding="utf-8-sig") as handle:
         return [
-            {key: (value or "").strip() for key, value in row.items()}
+            {
+                key: value.strip() if isinstance(value, str) else ""
+                for key, value in row.items()
+                if key  # None key holds surplus fields from over-long rows
+            }
             for row in csv.DictReader(handle)
         ]
 
