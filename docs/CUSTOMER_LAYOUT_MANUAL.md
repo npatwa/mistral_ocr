@@ -8,7 +8,8 @@ app, per customer, what each of its column labels means.
 ## How it works
 
 1. When a PDF is transcribed, the app reads the **customer name from the
-   document header** (the store the PDF is addressed to).
+   document header** (the store issuing the PO — Arabic POs give the
+   Arabic name, English POs the English name).
 2. It looks for that customer in `customer_column_map.csv` (repo root, next
    to `mappings.csv` and `column_map.csv`).
 3. If a profile matches, that customer's header labels are interpreted with
@@ -25,7 +26,7 @@ customer,header,output_name
 
 | Column | Meaning | Tips |
 |---|---|---|
-| `customer` | The store the PDF is addressed to, as printed in the header | Partial names are fine: `nesto` matches "Nesto Hypermarket Kuwait". Arabic works: `نستو`. |
+| `customer` | The store issuing the PO, as printed in the header | Partial names are fine: `nesto` matches "Nesto Hypermarket Kuwait". Arabic works: `نستو`. |
 | `header` | The label exactly as it appears in that customer's table header | e.g. `Ord.Qty`, `Unit.Cost`, `الكمية الكرتون`. Copy it straight from `transcript.md`. |
 | `output_name` | A canonical column name (list below) | Must be spelled exactly as listed. |
 
@@ -87,6 +88,31 @@ one cell) and UOM labels written in Arabic.
   customer*.
 - Edits take effect on the next transcription — **no server restart
   needed**.
+
+## Customer codes: `mappings.csv`
+
+The header CSV's `internal_customer_code` / `branch_code` columns are filled
+by mapping the customer name extracted from the PDF (see the previous
+section — the issuer named in the letterhead, Arabic POs give the Arabic
+name) to the code **you** define in `mappings.csv` (repo root):
+
+```
+customer_name,branch,customer_code,branch_code
+جمعية أبو حليفة التعاونية,,CUST-014,
+جمعية أبو حليفة التعاونية,فرع قطعة 9,CUST-014,BR-09
+City Hypermarket Commercial Co KSCC,JAHRA,CUST-021,BR-JA
+```
+
+- `customer_name` / `branch` — as printed on the PO; partial names match
+  (`city hyper` matches "City Hypermarket Commercial Co KSCC"), Arabic
+  letter variants are normalized, and a row **without** a branch applies to
+  every branch of that customer.
+- `customer_code` / `branch_code` — your internal codes, written verbatim
+  into the header CSV. Leave `branch_code` empty for customer-level rows.
+- Matching tries the name **exactly as extracted from the PDF first** (the
+  Arabic spelling for Arabic POs), then the English translation if the
+  translation pass ran — so you can key rows on either spelling.
+- No matching row → the code columns stay empty; add a row and re-run.
 
 ## Onboarding a new customer (5 steps)
 
