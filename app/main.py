@@ -166,6 +166,19 @@ async def lifespan(_: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 
+@app.exception_handler(Exception)
+async def unhandled_error(_: Request, error: Exception):
+    """Return every unhandled exception as JSON, and log the traceback.
+
+    FastAPI's default response body for these is the plain text "Internal
+    Server Error", which the frontend cannot parse (it shows up in the
+    browser as a confusing `Unexpected token 'I'` JSON error) and which
+    hides the actual cause from the user.
+    """
+    logger.exception("Unhandled error: %s", error)
+    return JSONResponse(status_code=500, content={"error": str(error)})
+
+
 @app.get("/api/history")
 def history():
     return {"history": _load_history()}
@@ -238,6 +251,15 @@ async def transcribe(
         raise HTTPException(
             status_code=502,
             detail=f"Document transcription failed ({error.status_code}): {error.body}",
+        )
+    except Exception as error:
+        # Connection drops, timeouts and other non-HTTP SDK failures used to
+        # escape as an opaque 500 "Internal Server Error" that the browser
+        # could not display. Surface the real reason instead.
+        logger.exception("Transcription of %s failed", file.filename)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Document transcription failed: {error}",
         )
 
     try:
