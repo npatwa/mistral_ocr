@@ -16,8 +16,15 @@ const loginErrorEl = document.getElementById("login-error");
 const loginUsernameEl = document.getElementById("login-username");
 const loginPasswordEl = document.getElementById("login-password");
 const signoutEl = document.getElementById("signout");
+const regressionRowsEl = document.getElementById("regression-rows");
+const regressionEmptyEl = document.getElementById("regression-empty");
+const regressionStatusEl = document.getElementById("regression-status");
+const runRegressionEl = document.getElementById("run-regression");
+const loopWarningsEl = document.getElementById("loop-warnings");
+const runSummaryEl = document.getElementById("run-summary");
 
 let documents = [];
+let regressionData = null;
 
 function escapeHtml(text) {
   const div = document.createElement("div");
@@ -163,6 +170,7 @@ async function loadDocuments() {
     }
     if (!response.ok) throw new Error("HTTP " + response.status);
     showAdmin();
+    loadRegression();
     const data = await response.json();
     documents = Array.isArray(data.documents) ? data.documents : [];
     statusEl.textContent = documents.length
@@ -194,7 +202,7 @@ loginFormEl.addEventListener("submit", async (event) => {
       return;
     }
     loginPasswordEl.value = "";
-    await loadDocuments();
+    await Promise.all([loadDocuments(), loadRegression()]);
   } catch (error) {
     loginErrorEl.textContent = "Login failed: " + error.message;
   }
@@ -213,5 +221,138 @@ searchEl.addEventListener("input", render);
 unidentifiedEl.addEventListener("change", render);
 lowratedEl.addEventListener("change", render);
 document.getElementById("refresh").addEventListener("click", loadDocuments);
+
+// --- Regression guard ---------------------------------------------------
+
+function statusCell(doc) {
+  const status = doc.last_status;
+  if (!doc.baselined) return '<span class="sub">not pinned</span>';
+  if (!status) return '<span class="sub">never checked</span>';
+  const label =
+    status === "unchanged" ? "✓ unchanged" :
+    status === "changed" ? "⚠ changed" :
+    "✗ error";
+  return '<span class="status-' + status + '">' + label + "</span>" +
+    '<div class="sub">' + formatDateTime(doc.last_run_at) + "</div>";
+}
+
+function baselineCell(doc) {
+  if (!doc.baselined) return '<span class="sub">—</span>';
+  return (
+    'pinned ' + formatDateTime(doc.baseline_created_at) +
+    (doc.baseline_note ? '<div class="sub">' + escapeHtml(doc.baseline_note) + "</div>" : "")
+  );
+}
+
+function changesCell(doc) {
+  if (!doc.baselined || doc.last_status !== "changed") return "";
+  const changes = doc.last_changes || [];
+  if (!changes.length) return '<span class="sub">(details in server log)</span>';
+  return '<div class="changes">' + changes.map(escapeHtml).join("<br>") + "</div>";
+}
+
+function renderRegression() {
+  const docs = (regressionData && regressionData.documents) || [];
+  regressionRowsEl.innerHTML = docs
+    .filter((doc) => doc.file_name || doc.customer_name || doc.baselined)
+    .map(
+      (doc) =>
+        "<tr>" +
+        '<td class="wrap">' + escapeHtml(doc.customer_name || "(unknown)") + "</td>" +
+        '<td class="wrap">' + escapeHtml(doc.file_name || "—") + "</td>" +
+        "<td>" + baselineCell(doc) + "</td>" +
+        "<td>" + statusCell(doc) + "</td>" +
+        "<td>" + changesCell(doc) + "</td>" +
+        "<td>" + regressionActionCell(doc) + "</td>" +
+        "</tr>"
+    )
+    .join("");
+  regressionEmptyEl.hidden = docs.length > 0;
+  const warnings = (regressionData && regressionData.loop_warnings) || [];
+  loopWarningsEl.innerHTML = warnings
+    .map(
+      (w) =>
+        '<div class="loopwarn">♻ <strong>Possible fix loop:</strong> ' +
+        escapeHtml(w.customer_name || w.file_name || w.transcription_id) +
+        " — " + escapeHtml(w.message) + "</div>"
+    )
+    .join("");
+}
+
+function regressionActionCell(doc) {
+  const id = encodeURIComponent(doc.transcription_id);
+  if (doc.baselined) {
+    return (
+      '<button class="pinbtn" data-action="refresh" data-id="' + id + '">Refresh baseline</button> ' +
+      '<button class="pinbtn" data-action="remove" data-id="' + id + '">Remove</button>'
+    );
+  }
+  return '<button class="pinbtn" data-action="pin" data-id="' + id + '">Pin baseline</button>';
+}
+
+async function loadRegression() {
+  try {
+    const response = await fetch("/api/admin/regression");
+    if (response.status === 401) return;
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    regressionData = await response.json();
+    renderRegression();
+  } catch (error) {
+    regressionStatusEl.textContent = "Could not load regression status: " + error.message;
+  }
+}
+
+runRegressionEl.addEventListener("click", async () => {
+  runRegressionEl.disabled = true;
+  regressionStatusEl.textContent = "Running check…";
+  try {
+    const response = await fetch("/api/admin/regression/run", { method: "POST" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const report = await response.json();
+    runSummaryEl.hidden = false;
+    runSummaryEl.innerHTML =
+      "Check finished " + formatDateTime(report.run_at) + ": " +
+      '<span class="status-unchanged">' + report.unchanged + " unchanged</span>, " +
+      '<span class="status-changed">' + report.changed + " changed</span>, " +
+      '<span class="status-error">' + report.errors + " errors</span>";
+    regressionStatusEl.textContent = "";
+  } catch (error) {
+    regressionStatusEl.textContent = "Check failed: " + error.message;
+  } finally {
+    runRegressionEl.disabled = false;
+  }
+  await loadRegression();
+});
+
+regressionRowsEl.addEventListener("click", async (event) => {
+  const button = event.target.closest("button.pinbtn");
+  if (!button) return;
+  const action = button.dataset.action;
+  const id = button.dataset.id;
+  if (action === "remove") {
+    if (!confirm("Remove the regression baseline for this document?")) return;
+    await fetch("/api/admin/regression/" + id + "/baseline", { method: "DELETE" });
+  } else {
+    const note = prompt(
+      action === "pin"
+        ? "Optional note for this baseline (e.g. \"verified after pack-size fix\")..."
+        : "Refresh note (replaces the previous note, leave empty to keep it)...",
+      action === "refresh" ? currentBaselineNote(id) : ""
+    );
+    if (note === null) return;
+    await fetch("/api/admin/regression/" + id + "/baseline", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note: note }),
+    });
+  }
+  await Promise.all([loadDocuments(), loadRegression()]);
+});
+
+function currentBaselineNote(id) {
+  const docs = (regressionData && regressionData.documents) || [];
+  const doc = docs.find((d) => d.transcription_id === id);
+  return doc ? doc.baseline_note || "" : "";
+}
 
 loadDocuments();

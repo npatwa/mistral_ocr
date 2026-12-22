@@ -25,6 +25,7 @@ from .csv_convert import (
     transcription_to_csv,
     transcription_to_header_csv,
 )
+from . import regression
 from .translate import translate_transcription
 from .models import is_supported_file
 from .transcribe import slice_pdf_pages, transcribe_document
@@ -336,6 +337,15 @@ async def transcribe(
                 "transcribed_at": transcription.created_at,
                 "timings": timings,
                 "layout_warnings": layout_warnings,
+                # Kept for the regression guard: reconstructing the
+                # transcription from the archive needs the annotation
+                # (customer-profile activation) and the PDF text layer
+                # (barcode rescue).
+                "annotation": (
+                    transcription.annotation.model_dump()
+                    if transcription.annotation else None
+                ),
+                "text_layer": transcription.text_layer,
                 "ratings": {},
             },
         )
@@ -618,6 +628,141 @@ async def rate(request: Request):
         _write_metadata(store, metadata)
 
     return {"ok": True, "transcription_id": transcription_id, "ratings": ratings}
+
+
+# --- Customer regression guard --------------------------------------------
+#
+# Per-customer fixes must not disturb customers whose conversion already
+# works. Verified conversions are pinned as baselines (with a note); a
+# check re-converts every pinned document with the current converter and
+# diffs against its baseline, keeping a run history so oscillating
+# documents ("fix loops") surface as warnings.
+
+
+@app.get("/api/admin/regression", dependencies=[Depends(_require_admin)])
+def regression_status():
+    """Pinned baselines, latest check result per document and loop warnings."""
+    runs = regression.load_runs()
+    latest_by_id: dict[str, dict] = {}
+    for run in runs:
+        for result in run.get("results", []):
+            tid = str(result.get("transcription_id") or "")
+            if tid:
+                latest_by_id[tid] = result
+    documents = []
+    seen = set()
+
+    def document_row(tid: str, file_name: str, customer_name: str, transcribed_at: str) -> dict:
+        store = STORE_DIR / _safe_component(tid)
+        baseline = regression.read_baseline(store) if store.is_dir() else None
+        return {
+            "transcription_id": tid,
+            "file_name": file_name or (baseline or {}).get("file_name", ""),
+            "customer_name": customer_name or (baseline or {}).get("customer_name", ""),
+            "transcribed_at": transcribed_at,
+            "baselined": baseline is not None,
+            "baseline_created_at": (baseline or {}).get("created_at", ""),
+            "baseline_note": (baseline or {}).get("note", ""),
+            "last_status": (latest_by_id.get(tid) or {}).get("status", ""),
+            "last_run_at": (latest_by_id.get(tid) or {}).get("run_at", "")
+            or _latest_run_at(runs, tid),
+            "last_changes": (latest_by_id.get(tid) or {}).get("changes", []),
+        }
+
+    for entry in reversed(_load_history()):
+        tid = str(entry.get("transcription_id", ""))
+        if not tid or tid in seen:
+            continue
+        seen.add(tid)
+        documents.append(
+            document_row(
+                tid,
+                str(entry.get("file_name") or ""),
+                str(entry.get("customer_name") or ""),
+                str(entry.get("transcribed_at") or ""),
+            )
+        )
+    # Archived stores missing from the history file (e.g. history lost or
+    # written by an older version) still carry baselines worth reporting.
+    if STORE_DIR.is_dir():
+        for store in sorted(STORE_DIR.iterdir()):
+            if not store.is_dir() or store.name in seen:
+                continue
+            meta = _read_metadata(store)
+            if not meta and not regression.read_baseline(store):
+                continue
+            documents.append(
+                document_row(
+                    store.name,
+                    str(meta.get("file_name") or ""),
+                    str(meta.get("customer_name") or ""),
+                    str(meta.get("transcribed_at") or ""),
+                )
+            )
+    return {
+        "documents": documents,
+        "runs": runs[-10:][::-1],
+        "loop_warnings": regression.loop_warnings(runs),
+    }
+
+
+def _latest_run_at(runs: list[dict], tid: str) -> str:
+    for run in reversed(runs):
+        for result in run.get("results", []):
+            if str(result.get("transcription_id") or "") == tid:
+                return str(run.get("run_at") or "")
+    return ""
+
+
+@app.post("/api/admin/regression/{transcription_id}/baseline", dependencies=[Depends(_require_admin)])
+async def regression_pin(transcription_id: str, request: Request):
+    """Pin (or refresh) the baseline for an archived transcription."""
+    store = STORE_DIR / _safe_component(transcription_id)
+    if not store.is_dir() or not (store / "transcript.md").exists():
+        raise HTTPException(
+            status_code=404,
+            detail="No archived transcript for this transcription.",
+        )
+    note = ""
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            note = str(body.get("note") or "")
+    except Exception:
+        pass
+    record = regression.pin_baseline(store, note)
+    if record is None:
+        raise HTTPException(
+            status_code=500, detail="Could not create the baseline."
+        )
+    logger.info(
+        "Regression baseline pinned for %s (%s)", transcription_id, note
+    )
+    return {
+        "ok": True,
+        "transcription_id": transcription_id,
+        "created_at": record["created_at"],
+        "note": record["note"],
+    }
+
+
+@app.delete("/api/admin/regression/{transcription_id}/baseline", dependencies=[Depends(_require_admin)])
+def regression_unpin(transcription_id: str):
+    store = STORE_DIR / _safe_component(transcription_id)
+    if not regression.delete_baseline(store):
+        raise HTTPException(status_code=404, detail="No baseline to remove.")
+    return {"ok": True, "transcription_id": transcription_id}
+
+
+@app.post("/api/admin/regression/run", dependencies=[Depends(_require_admin)])
+def regression_run():
+    """Re-convert every pinned document and diff against its baseline."""
+    report = regression.run_check(STORE_DIR)
+    logger.info(
+        "Regression check: %s unchanged, %s changed, %s errors",
+        report["unchanged"], report["changed"], report["errors"],
+    )
+    return report
 
 
 app.mount("/", StaticFiles(directory="public", html=True), name="static")
