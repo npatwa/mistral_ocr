@@ -86,6 +86,10 @@ class Transcription(BaseModel):
     # cell; the items-CSV conversion reads barcodes from here as a last
     # resort. None for non-PDF uploads.
     text_layer: list[str] | None = None
+    # Warnings about pages whose parsed table layout deviated from the
+    # document's majority layout (the OCR dropped or transposed cells) and
+    # was re-aligned during CSV conversion; surfaced in the API response.
+    layout_warnings: list[str] = []
 
 
 ALLOWED_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
