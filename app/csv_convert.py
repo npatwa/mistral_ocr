@@ -32,7 +32,14 @@ ARABIC_COLUMN_MAP = {
     "البيان": "description",
     "الوصف": "description",
     "الكمية": "quantity",
-    "العدد": "quantity",
+    # Pack-size labels (pieces per carton) in co-op tables (Seddiq 4179+,
+    # Jahra 13C117): العدد/عدد sit next to the unit column and hold the pack
+    # size, while the ordered quantity lives in a separate الكمية column.
+    # Mapping them to the generic quantity made the pack size (12) win the
+    # case-quantity column over the ordered cartons (2). They get their own
+    # inert name so ITEM_COLUMN_SOURCES never picks them up.
+    "العدد": "pack_size",
+    "عدد": "pack_size",
     "سعر الوحدة": "unit_price",
     "السعر": "price",
     "الاجمالي": "total",
@@ -893,6 +900,16 @@ _UOM_WORD_RE = re.compile(
 )
 
 
+# Column-name prefixes that already have an interpretation (or are reserved
+# identifiers); the unnamed-cell recovery below only scans keys outside them.
+_RECOVERY_RESERVED_PREFIXES = (
+    "required_quantity", "quantity", "selling", "unit_price", "price",
+    "total", "purchase", "sales", "cartons", "cases", "pieces", "loose",
+    "ordered", "barcode", "item_code", "supplier_ref",
+    "description", "serial_no", "uom", "page", "line",
+)
+
+
 def _has_digit(text: str) -> bool:
     return any(ch.isdigit() for ch in text)
 
@@ -1173,6 +1190,7 @@ def _build_items_csv(
     }
 
     page_notes: dict[int, list[str]] = {}
+    unrecoverable: dict[str, list[str]] = {}
     for page_number, table_rows in page_tables:
         # Content-based repairs run on suspect pages (and everywhere when
         # no majority layout exists); consensus-conforming pages are
@@ -1644,6 +1662,60 @@ def _build_items_csv(
                     if balance_values:
                         item["case_quantity"] = balance_values[-1]
 
+            # Seddiq-style rows whose header the OCR replaced with repeats of
+            # the pack-size label (عدد): the data cells survive intact but
+            # carry generic column_N names, so price/total/quantity all end
+            # up unmapped. A purchase line is self-checking: scan the row's
+            # unnamed cells for a money-like pair (p, t) whose ratio t ÷ p is
+            # a near-integer — that pair is the unit price and line total,
+            # and the ratio is the ordered carton count (page 1: 13.200 &
+            # 26.400 → 2 cases). Both cells must carry a decimal fraction so
+            # bare integers (serials, balances, pack sizes) never qualify.
+            if (
+                apply_repairs
+                and row_has_uom_word
+                and not item["case_quantity"].strip()
+                and not item["piece_quantity"].strip()
+                and not item["price"].strip()
+                and not item["total_amount"].strip()
+            ):
+                reserved = set(ITEM_COLUMN_SOURCES) | {
+                    "uom", "page", "line", "barcode", "item_code",
+                    "supplier_ref", "description", "item", "items",
+                }
+                money_cells = [
+                    (value or "").replace(",", ".").strip()
+                    for key, value in row.items()
+                    if key not in reserved
+                    and not key.startswith(_RECOVERY_RESERVED_PREFIXES)
+                ]
+                money_cells = [
+                    cell
+                    for cell in money_cells
+                    if re.fullmatch(r"\d+\.\d{1,3}", cell) and float(cell) > 0
+                ]
+                for ai, price_cell in enumerate(money_cells):
+                    for total_cell in money_cells[ai + 1:]:
+                        price_num = float(price_cell)
+                        ratio = float(total_cell) / price_num
+                        rounded = round(ratio)
+                        if 1 <= rounded <= 9999 and abs(ratio - rounded) <= 0.02:
+                            item["price"] = price_cell
+                            item["total_amount"] = total_cell
+                            item["case_quantity"] = str(rounded)
+                            break
+                        # Right-to-left emission puts the total first.
+                        ratio = price_num / float(total_cell)
+                        rounded = round(ratio)
+                        if 1 <= rounded <= 9999 and abs(ratio - rounded) <= 0.02:
+                            item["price"] = total_cell
+                            item["total_amount"] = price_cell
+                            item["case_quantity"] = str(rounded)
+                            break
+                    else:
+                        continue
+                    break
+
             serial = _pick(row, ["serial_no", "sr", "sr_no", "line"])
             if not serial and line_hint:
                 serial = line_hint  # line number recovered from the item-code column
@@ -1701,6 +1773,18 @@ def _build_items_csv(
                 or _nonzero_amount(item["piece_quantity"])
             ):
                 continue
+            if not (
+                item["case_quantity"].strip()
+                or item["piece_quantity"].strip()
+                or item["price"].strip()
+                or item["total_amount"].strip()
+            ):
+                # Nothing usable survived in this row (Seddiq page 2: the
+                # OCR lost the quantity/price/total cells outright). Surface
+                # it instead of shipping a silently empty CSV row.
+                unrecoverable.setdefault(page_number, []).append(
+                    item["item_code"] or (item["description"] or "")[:24]
+                )
             items_by_page.setdefault(page_number, []).append((item, serial))
 
     # Line numbers are assigned over kept rows only, so dropped junk rows
@@ -1715,6 +1799,19 @@ def _build_items_csv(
                 line_no += 1
                 item["line"] = str(line_no)
             items.append(item)
+
+    # Rows that survived the item filters but carry no quantity, price or
+    # total (Seddiq page 2: the OCR lost the row's numeric cells outright).
+    # Emitted after the row pass because the tracking dict is filled there.
+    for page_number in sorted(unrecoverable, key=_page_sort_key):
+        codes = ", ".join(unrecoverable[page_number][:5])
+        warning = (
+            f"page {page_number}: item data missing from the OCR output - "
+            f"no quantity, price or total survived for row(s) {codes}"
+        )
+        logger.warning(warning)
+        if warnings is not None:
+            warnings.append(warning)
 
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=ITEM_COLUMNS, extrasaction="ignore")
