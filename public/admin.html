@@ -141,6 +141,36 @@
       #login-view button { width: 100%; margin-top: 4px; }
       #login-error { color: var(--warn); font-size: 13px; min-height: 16px; margin: 0 0 10px; }
       header button { margin-left: 8px; }
+
+      /* Regression guard panel */
+      .regpanel {
+        margin: 16px 24px 0;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--panel);
+        padding: 14px 16px;
+      }
+      .regpanel h2 { font-size: 15px; margin: 0 0 4px; }
+      .regpanel p.desc { color: var(--muted); font-size: 12.5px; margin: 0 0 12px; }
+      .reghead { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+      .reghead .spacer { flex: 1; }
+      #regression-status { color: var(--muted); font-size: 13px; }
+      .loopwarn {
+        background: rgba(224,164,55,.12);
+        border: 1px solid rgba(224,164,55,.4);
+        color: var(--warn);
+        border-radius: 6px;
+        padding: 8px 12px;
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .regtable th, .regtable td { font-size: 12.5px; }
+      .status-unchanged { color: var(--ok); }
+      .status-changed { color: var(--warn); }
+      .status-error { color: #e06c5a; }
+      .changes { white-space: normal; min-width: 220px; color: var(--muted); font-size: 12px; }
+      .pinbtn { font-size: 12px; padding: 4px 10px; }
+      .run-summary { font-size: 13px; margin: 0 0 10px; }
     </style>
   </head>
   <body>
@@ -162,6 +192,33 @@
       </form>
     </div>
     <div id="admin-view" hidden>
+    <section id="regression-panel" class="regpanel">
+      <div class="reghead">
+        <h2>Regression guard</h2>
+        <button id="run-regression" type="button">▶ Run regression check</button>
+        <span class="spacer"></span>
+        <span id="regression-status"></span>
+      </div>
+      <p class="desc">Pin a verified conversion so its customer is protected: after any converter change, the check re-converts every pinned document and reports what moved. When the same document keeps changing on consecutive checks it is flagged as a possible fix loop.</p>
+      <div id="loop-warnings"></div>
+      <p class="run-summary" id="run-summary" hidden></p>
+      <div class="tablewrap regtable">
+        <table>
+          <thead>
+            <tr>
+              <th>Customer</th>
+              <th>File</th>
+              <th>Baseline</th>
+              <th>Last check</th>
+              <th>Changes</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="regression-rows"></tbody>
+        </table>
+        <div class="empty" id="regression-empty" hidden>Pin a verified conversion to start protecting it.</div>
+      </div>
+    </section>
     <div class="toolbar">
       <input type="search" id="search" placeholder="Filter by file or customer…" />
       <label><input type="checkbox" id="unidentified" /> Unidentified customers only</label>
@@ -189,6 +246,6 @@
       </div>
     </main>
     </div>
-    <script src="/admin.js?v=2"></script>
+    <script src="/admin.js?v=3"></script>
   </body>
 </html>
