@@ -199,25 +199,9 @@
         <span class="spacer"></span>
         <span id="regression-status"></span>
       </div>
-      <p class="desc">Pin a verified conversion so its customer is protected: after any converter change, the check re-converts every pinned document and reports what moved. When the same document keeps changing on consecutive checks it is flagged as a possible fix loop.</p>
+      <p class="desc">Pin a verified conversion so its customer is protected: after any converter change, the check re-converts every pinned document and reports what moved. Baseline status and pin actions live in the Regression column of the documents table below. When the same document keeps changing on consecutive checks it is flagged as a possible fix loop.</p>
       <div id="loop-warnings"></div>
       <p class="run-summary" id="run-summary" hidden></p>
-      <div class="tablewrap regtable">
-        <table>
-          <thead>
-            <tr>
-              <th>Customer</th>
-              <th>File</th>
-              <th>Baseline</th>
-              <th>Last check</th>
-              <th>Changes</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody id="regression-rows"></tbody>
-        </table>
-        <div class="empty" id="regression-empty" hidden>Pin a verified conversion to start protecting it.</div>
-      </div>
     </section>
     <div class="toolbar">
       <input type="search" id="search" placeholder="Filter by file or customer…" />
@@ -237,6 +221,7 @@
               <th>Pages</th>
               <th>Ratings (items / header)</th>
               <th>OCR (s)</th>
+              <th>Regression</th>
               <th>Downloads</th>
             </tr>
           </thead>
@@ -246,6 +231,6 @@
       </div>
     </main>
     </div>
-    <script src="/admin.js?v=3"></script>
+    <script src="/admin.js?v=4"></script>
   </body>
 </html>
