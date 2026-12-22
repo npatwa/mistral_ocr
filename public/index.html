@@ -99,6 +99,7 @@
       table.annotation th { color: var(--muted); font-weight: 600; width: 160px; }
       #status { color: var(--muted); font-size: 13px; min-height: 18px; margin-top: 4px; }
       #timings { color: var(--muted); font-size: 12px; margin-top: 6px; }
+      #layout-warnings { color: #b45309; font-size: 12px; margin-top: 6px; }
       #timings span + span { margin-left: 14px; }
       .actions { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
       a.button {
@@ -273,6 +274,7 @@
         <h2 class="pane-title">Transcription</h2>
         <div id="status"></div>
         <div id="timings" hidden></div>
+        <div id="layout-warnings" hidden></div>
         <div id="result" hidden>
           <div id="transcription"></div>
           <h2>Document annotation</h2>
@@ -322,6 +324,6 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-    <script type="module" src="/app.js?v=2"></script>
+    <script type="module" src="/app.js?v=3"></script>
   </body>
 </html>

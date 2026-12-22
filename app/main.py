@@ -273,10 +273,12 @@ async def transcribe(
     # result and both CSVs can be archived immediately; the download
     # endpoints regenerate the CSVs on demand).
     csv_started = time.perf_counter()
-    items_csv = transcription_to_csv(transcription)
+    layout_warnings: list[str] = []
+    items_csv = transcription_to_csv(transcription, layout_warnings)
     header_csv = transcription_to_header_csv(transcription)
     timings["csv_seconds"] = round(time.perf_counter() - csv_started, 3)
     transcription.timings = timings
+    transcription.layout_warnings = layout_warnings
 
     transcriptions[transcription.id] = transcription
     # Customer-layout identification: which profile (if any) matched the
@@ -333,6 +335,7 @@ async def transcribe(
                 "page_count": transcription.page_count,
                 "transcribed_at": transcription.created_at,
                 "timings": timings,
+                "layout_warnings": layout_warnings,
                 "ratings": {},
             },
         )

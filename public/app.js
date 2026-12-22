@@ -5,6 +5,7 @@ const transcribeBtn = document.getElementById("transcribe-btn");
 const statusEl = document.getElementById("status");
 const timingsEl = document.getElementById("timings");
 const downloadCsvHeaderFooter = document.getElementById("download-csv-header-footer");
+const layoutWarningsEl = document.getElementById("layout-warnings");
 const result = document.getElementById("result");
 const transcriptionEl = document.getElementById("transcription");
 const annotationTable = document.getElementById("annotation-table");
@@ -361,6 +362,13 @@ transcribeForm.addEventListener("submit", async (event) => {
       ? `Done: pages ${data.page_start}\u2013${data.page_end} (${data.page_count} page(s)) transcribed.`
       : `Done: ${data.page_count} page(s) transcribed.`;
     renderTimings(data.timings);
+    layoutWarningsEl.textContent = "";
+    layoutWarningsEl.hidden = !(data.layout_warnings || []).length;
+    for (const warning of data.layout_warnings || []) {
+      const item = document.createElement("div");
+      item.textContent = `\u26A0 ${warning}`;
+      layoutWarningsEl.appendChild(item);
+    }
     result.hidden = false;
     refreshHistory();
   } catch (error) {

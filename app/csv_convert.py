@@ -1,5 +1,6 @@
 import csv
 import io
+import logging
 import re
 import unicodedata
 from pathlib import Path
@@ -7,6 +8,8 @@ from pathlib import Path
 from .customer_profile import activate, active_profile, deactivate
 from .mappings import lookup_customer
 from .models import Transcription
+
+logger = logging.getLogger(__name__)
 
 STORE_UOM_RULES = {
     "kw_dc1_sanad": "pieces",
@@ -79,6 +82,7 @@ ARABIC_COLUMN_MAP = {
     "كرتونة": "cartons",
     "كرتونات": "cartons",
     "كراتين": "cartons",
+    "كرون": "cartons",  # OCR spelling missing the ت (Mubarak Kabeer co-op)
     "خرائن": "cartons",
     "خزائن": "cartons",
     "حالات": "cases",
@@ -385,6 +389,47 @@ def _align_sub_header(main: list[str], sub: list[str]) -> list[str]:
     ]
 
 
+def _fix_sub_header_order(main: list[str], sub: list[str]) -> None:
+    """Restore the conventional carton-before-piece order in quantity groups.
+
+    The OCR occasionally transposes the two sub-headings of a quantity
+    group - page 3 of the Mubarak Kabeer co-op orders reads
+    حبة | كرتون under الكميات المطلوبة while pages 1-2 of the same
+    document read كرون | حبة. The data cells keep the printed
+    (carton-first) positions - 4 cartons x 13.200 cost = the 52.800 sale
+    total - so a transposed sub-header would label the carton count as
+    pieces and the piece count as cartons. Within each two-column
+    quantity group whose sub-headings read pieces-then-cartons, swap
+    them back to the conventional order.
+
+    Only left-to-right emissions are corrected: when the OCR emits the
+    table mirrored (page 4+ of the same orders start at قيمة المجاني),
+    the sub-headings naturally read pieces-then-cartons in cell order
+    because every column is mirrored, and the data cells follow the same
+    mirrored order - there the pieces-first reading is correct.
+    """
+    non_empty = [i for i, cell in enumerate(main) if cell]
+    if not non_empty or (_map_column_name(main[non_empty[0]] or "") or "").strip().lower() != "serial_no":
+        return
+    spans: list[tuple[int, int]] = []
+    for i, cell in enumerate(main):
+        if cell:
+            if spans:
+                spans[-1] = (spans[-1][0], i - 1)
+            spans.append((i, len(main) - 1))
+    for start, end in spans:
+        if end != start + 1 or end >= len(sub):
+            continue
+        main_name = (_map_column_name(main[start] or "") or "").strip().lower()
+        if main_name not in ("required_quantity", "quantity"):
+            continue
+        if (_map_column_name(sub[start] or ""), _map_column_name(sub[end] or "")) == (
+            "pieces",
+            "cartons",
+        ):
+            sub[start], sub[end] = sub[end], sub[start]
+
+
 def _combine_header_rows(header_rows: list[list[str]], column_count: int) -> list[str]:
     """Combine one or more header rows into single column names.
 
@@ -398,6 +443,7 @@ def _combine_header_rows(header_rows: list[list[str]], column_count: int) -> lis
             header_rows[0],
             _align_sub_header(header_rows[0], header_rows[1]),
         ]
+        _fix_sub_header_order(header_rows[0], header_rows[1])
     names: list[str] = []
     seen: dict[str, int] = {}
     carried = ""
@@ -605,6 +651,173 @@ def _align_continuation_row(cells: list[str], header: list[str]) -> list[str]:
     return aligned
 
 
+# --- Document-level layout consensus ----------------------------------------
+# The printed layout is identical on every page of a PO, but a single OCR
+# pass can drop or transpose cells: a lost اجمالي بيع header cell shifts the
+# item-code/barcode/description cells by one column, a transposed
+# حبة | كرتون sub-header swaps the case/piece quantities, a misspelled
+# كرون sub-header leaves the case quantity unmapped. The majority column
+# order across the document's pages is therefore the best estimate of the
+# true printed layout: pages whose parsed columns deviate from it are
+# flagged as suspect and their rows are re-aligned to it.
+
+_MONEY_RE = re.compile(r"\d{1,6}[.,]\d{1,3}")
+
+_ITEM_KEY_HINTS = (
+    "barcode",
+    "item_code",
+    "description",
+    "supplier_ref",
+    "item",
+    "items",
+)
+
+
+def _count_letters(text: str) -> int:
+    return sum(1 for ch in text if ch.isalpha())
+
+
+def _item_table_signature(rows: list[dict[str, str]]) -> tuple[str, ...] | None:
+    """Column order of the page's item table (first item-like row's keys)."""
+    for row in rows:
+        keys = tuple(row.keys())
+        if len(keys) >= 6 and any(key in _ITEM_KEY_HINTS for key in keys):
+            return keys
+    return None
+
+
+def _layout_consensus(
+    page_tables: list[tuple[int, list[dict[str, str]]]],
+) -> tuple[tuple[str, ...] | None, dict[int, tuple[str, ...]]]:
+    """Pick the most common item-table column set across the document.
+
+    Returns (consensus, per-page signatures). Comparison is
+    order-insensitive: some OCR passes emit the same physical table
+    right-to-left (the Mubarak Kabeer co-op pages 4+ read
+    free_goods_value...serial_no while pages 1-3 read
+    serial_no...free_goods_value), which changes the key order but not
+    the layout. The consensus is None when fewer than two pages share a
+    column set (nothing to compare against). The returned tuple is the
+    most common exact signature within the majority set, for positional
+    name repair.
+    """
+    signatures: dict[tuple[str, ...], list[int]] = {}
+    for page_number, table_rows in page_tables:
+        sig = _item_table_signature(table_rows)
+        if sig:
+            signatures.setdefault(sig, []).append(page_number)
+    if not signatures:
+        return None, {}
+    per_page = {p: sig for sig, pnos in signatures.items() for p in pnos}
+    set_pages: dict[frozenset[str], list[int]] = {}
+    for sig, pnos in signatures.items():
+        set_pages.setdefault(frozenset(sig), []).extend(pnos)
+    consensus_set = max(
+        set_pages, key=lambda s: (len(set_pages[s]), -min(set_pages[s]))
+    )
+    if len(set_pages[consensus_set]) < 2:
+        return None, per_page
+    candidates = [sig for sig in signatures if frozenset(sig) == consensus_set]
+    consensus = max(
+        candidates, key=lambda sig: (len(signatures[sig]), -min(signatures[sig]))
+    )
+    return consensus, per_page
+
+
+def _realign_row_names(row: dict[str, str], consensus: tuple[str, ...]) -> bool:
+    """Rename a row's columns positionally onto the consensus layout.
+
+    When the OCR transposes sub-header words (حبة | كرتون instead of the
+    conventional كرتون | حبة) or misspells one (كرون), the parsed column
+    NAMES deviate while the data cells stay in the true (consensus)
+    positions - the row's own money arithmetic (4 cartons x 13.200 =
+    52.800 sale total) confirms the cells never moved. Renaming by
+    position restores the shared layout; a row that disagrees with the
+    consensus on half its columns is too different for a positional
+    rename and is left untouched.
+    """
+    keys = tuple(row.keys())
+    if len(keys) != len(consensus) or keys == consensus:
+        return False
+    # The consensus signature may be oriented right-to-left while this
+    # row's page parsed left-to-right (or vice versa); compare against
+    # both orientations and keep the better match.
+    best_ref, best_agreement = consensus, -1
+    for ref in (consensus, tuple(reversed(consensus))):
+        agreement = sum(1 for a, b in zip(keys, ref) if a == b)
+        if agreement > best_agreement:
+            best_ref, best_agreement = ref, agreement
+    if best_agreement < len(consensus) / 2:
+        return False
+    realigned = {name: row[old] for name, old in zip(best_ref, keys)}
+    row.clear()
+    row.update(realigned)
+    return True
+
+
+def _repair_shifted_anchors(row: dict[str, str]) -> str | None:
+    """Re-anchor a row whose item-code/barcode/description cells slid.
+
+    Two OCR failure shapes are repaired, both detected by content:
+    - Every data cell survived but the header lost a cell (the اجمالي بيع
+      sale-total column): the item code sits in the barcode column, the
+      barcode digits in the description column and the description text
+      one column further right. The three are rotated back by their
+      unambiguous shapes (12-14 digit barcode, lettered description,
+      bare digit-run item code).
+    - The barcode digits themselves were dropped by the OCR: the item
+      code again lands in the barcode column and a sale total in the
+      item-code column. The pair is swapped back and the barcode left
+      empty for the PDF text-layer rescue to refill.
+    """
+    barcode = (row.get("barcode") or "").strip()
+    if not barcode or _ALIGN_BARCODE_RE.fullmatch(barcode):
+        return None
+    item_code = (row.get("item_code") or "").strip()
+    desc_key = next((k for k in ("description", "item", "items") if k in row), None)
+    donor_key = next(
+        (
+            key
+            for key, value in row.items()
+            if key != "barcode" and _ALIGN_BARCODE_RE.fullmatch((value or "").strip())
+        ),
+        None,
+    )
+    if donor_key and _ALIGN_ITEM_CODE_RE.fullmatch(barcode):
+        new_barcode = (row[donor_key] or "").strip()
+        used = {"barcode", "item_code", donor_key}
+        desc_source, best_letters = None, 0
+        for key, value in row.items():
+            if key in used or key == "page":
+                continue
+            if (count := _count_letters(value or "")) > best_letters:
+                desc_source, best_letters = key, count
+        new_description = (
+            (row[desc_source] or "").strip()
+            if desc_source and best_letters >= _ALIGN_MIN_DESCRIPTION_LETTERS
+            else (row.get(desc_key) or "").strip() if desc_key else ""
+        )
+        row["barcode"] = new_barcode
+        row["item_code"] = barcode
+        if desc_key:
+            row[desc_key] = new_description
+        if donor_key not in ("barcode", "item_code", desc_key):
+            row[donor_key] = ""
+        if desc_source and desc_source not in ("barcode", "item_code", desc_key):
+            row[desc_source] = ""
+        return "shifted item-code/barcode/description cells re-anchored by content"
+    if _ALIGN_ITEM_CODE_RE.fullmatch(barcode) and (
+        not item_code or _MONEY_RE.fullmatch(item_code)
+    ):
+        row["item_code"] = barcode
+        row["barcode"] = ""
+        return (
+            "barcode digits missing from the OCR; item code recovered from "
+            "the barcode column (the text-layer rescue may refill the barcode)"
+        )
+    return None
+
+
 # Fixed schemas requested by the user.
 ITEM_COLUMNS = [
     "page",
@@ -675,7 +888,7 @@ ITEM_COLUMN_SOURCES = {
 # A cell whose whole value is one of these tokens is the UOM column's
 # data cell, even when the scanned header labels are shifted or dropped.
 _UOM_WORD_RE = re.compile(
-    r"(?:كرتون|كراتين|كرتونة|حبة|قطعة|قطع|cartons?|cases?|pck\.?|pcs?\.?|pieces?|each)",
+    r"(?:كرتون|كرون|كراتين|كرتونة|حبة|قطعة|قطع|cartons?|cases?|pck\.?|pcs?\.?|pieces?|each)",
     re.IGNORECASE,
 )
 
@@ -934,18 +1147,74 @@ def _text_layer_barcodes(
     return result
 
 
-def _build_items_csv(transcription: Transcription) -> str:
+def _build_items_csv(
+    transcription: Transcription, warnings: list[str] | None = None
+) -> str:
     """Items-CSV conversion body (runs under the customer profile context)."""
     rows: list[dict[str, str]] = []
     # Pages often continue the item table without repeating its header row;
     # carry the last multi-row header across pages so those rows stay keyed.
     header_carry: dict = {}
+    page_tables: list[tuple[int, list[dict[str, str]]]] = []
     for page in transcription.pages:
-        table_rows = _markdown_table_rows(page.markdown, header_carry)
-        if table_rows:
-            for row in table_rows:
-                row["page"] = str(page.index + 1)
-            rows.extend(table_rows)
+        page_tables.append(
+            (page.index + 1, _markdown_table_rows(page.markdown, header_carry) or [])
+        )
+
+    # The document's majority item-table layout is the best estimate of the
+    # true printed layout; pages deviating from it are flagged as suspect
+    # and their rows re-aligned (see _layout_consensus).
+    consensus, per_page = _layout_consensus(page_tables)
+    consensus_set = frozenset(consensus) if consensus else None
+    suspect_pages = {
+        p
+        for p, sig in per_page.items()
+        if consensus_set and frozenset(sig) != consensus_set
+    }
+
+    page_notes: dict[int, list[str]] = {}
+    for page_number, table_rows in page_tables:
+        # Content-based repairs run on suspect pages (and everywhere when
+        # no majority layout exists); consensus-conforming pages are
+        # trusted as parsed.
+        apply_repairs = consensus is None or page_number in suspect_pages
+        notes: list[str] = []
+        for row in table_rows:
+            if (
+                apply_repairs
+                and len(row) >= 6
+                and any(key in row for key in _ITEM_KEY_HINTS)
+            ):
+                if consensus and _realign_row_names(row, consensus):
+                    notes.append("columns renamed to the majority layout")
+                note = _repair_shifted_anchors(row)
+                if note:
+                    notes.append(note)
+                    logger.info("page %d: %s", page_number, note)
+            row["page"] = str(page_number)
+        page_notes[page_number] = notes
+        rows.extend(table_rows)
+
+    for page_number in sorted(suspect_pages):
+        sig = per_page[page_number]
+        parts = []
+        missing = [name for name in consensus if name not in sig]
+        extra = [name for name in sig if name not in consensus]
+        if missing:
+            parts.append(f"missing column(s) {', '.join(missing)}")
+        if extra:
+            parts.append(f"extra column(s) {', '.join(extra)}")
+        if not parts:
+            parts.append("columns in a different arrangement")
+        applied = sorted(set(page_notes.get(page_number, [])))
+        suffix = f"; {'; '.join(applied)}" if applied else ""
+        warning = (
+            f"page {page_number}: table layout differs from the document's "
+            f"majority layout ({'; '.join(parts)}){suffix}"
+        )
+        logger.warning(warning)
+        if warnings is not None:
+            warnings.append(warning)
 
     translations = transcription.translations or {}
     row_translations = translations.get("rows", [])
@@ -1454,7 +1723,9 @@ def _build_items_csv(transcription: Transcription) -> str:
     return buffer.getvalue()
 
 
-def transcription_to_csv(transcription: Transcription) -> str:
+def transcription_to_csv(
+    transcription: Transcription, warnings: list[str] | None = None
+) -> str:
     """Fixed-schema line-items CSV, interpreted under the customer's layout.
 
     The customer is read from the document annotation (the store issuing
@@ -1466,7 +1737,7 @@ def transcription_to_csv(transcription: Transcription) -> str:
     customer = getattr(annotation, "customer_name", "") or ""
     tokens = activate(customer)
     try:
-        return _build_items_csv(transcription)
+        return _build_items_csv(transcription, warnings)
     finally:
         deactivate(tokens)
 
