@@ -160,6 +160,11 @@ ARABIC_COLUMN_MAP = {
     "unit cost": "unit_price",
     "total cost": "total_cost",
     "std unit": "uom",
+    # English headers (Tawseel / Unilever Intl style purchase orders)
+    "qty by pcs": "quantity_pieces",  # total pieces ordered = the piece quantity
+    "qty by unit": "qty_by_unit",  # "1 Carton" / "12 Piece": the unit word routes case vs piece
+    "unit size": "pack_size",  # pieces per carton; inert context column
+    "cost": "price",  # price per ordered unit (per carton or per piece)
     # English headers (Drops General Trading style LPOs)
     "seq": "serial_no",
     "item no.": "item_code",
@@ -985,10 +990,25 @@ _UOM_WORD_RE = re.compile(
 )
 
 
+# Unit words inside a "<n> <unit>" cell (Tawseel "Qty by Unit": "1 Carton",
+# "12 Piece"): the word decides whether the number is a case or piece count.
+_CASE_UNIT_RE = re.compile(
+    r"cartons?|cases?|ctn|pck\.?|كرتون|كرون|كراتين|خرائن|خزائن",
+    re.IGNORECASE,
+)
+_PIECE_UNIT_RE = re.compile(
+    r"pieces?|pcs?\.?|pc\b|each|\bea\b|حبة|قطعة|قطع",
+    re.IGNORECASE,
+)
+_QTY_BY_UNIT_RE = re.compile(
+    r"\s*([\d.,]+)\s*([A-Za-z\u0600-\u06FF][^\d]*)"
+)
+
+
 # Column-name prefixes that already have an interpretation (or are reserved
 # identifiers); the unnamed-cell recovery below only scans keys outside them.
 _RECOVERY_RESERVED_PREFIXES = (
-    "required_quantity", "quantity", "selling", "unit_price", "price",
+    "required_quantity", "quantity", "qty_by_unit", "selling", "unit_price", "price",
     "total", "purchase", "sales", "cartons", "cases", "pieces", "loose",
     "ordered", "barcode", "item_code", "supplier_ref",
     "description", "serial_no", "uom", "page", "line",
@@ -1592,6 +1612,22 @@ def _build_items_csv(
                         loose_num = _numeric_value(loose_qty)
                         if loose_num and loose_num > 0:
                             item["piece_quantity"] = loose_qty
+
+            # Tawseel/Unilever layout: a "Qty by Unit" cell holds the ordered
+            # amount together with its unit ("1 Carton", "12 Piece"); the unit
+            # word decides whether the number is a case or piece quantity.
+            qty_by_unit = (row.get("qty_by_unit") or "").strip()
+            if qty_by_unit:
+                unit_match = _QTY_BY_UNIT_RE.match(qty_by_unit)
+                if unit_match and _has_digit(unit_match.group(1)):
+                    unit_word = unit_match.group(2).strip()
+                    amount = unit_match.group(1).strip().rstrip(",")
+                    if _CASE_UNIT_RE.search(unit_word):
+                        if not item["case_quantity"]:
+                            item["case_quantity"] = amount
+                    elif _PIECE_UNIT_RE.search(unit_word):
+                        if not item["piece_quantity"]:
+                            item["piece_quantity"] = amount
 
             # A bare quantity column with no case/piece split: the row's own
             # UOM value decides first (CAR=<pack size>, "Carton of N", PCK or
