@@ -88,6 +88,36 @@ customer_name,branch,customer_code,branch_code
 - The row with the most specific branch match wins; a row with an empty `branch` acts as a customer-level default (its `branch_code` may be empty).
 - If nothing matches, `internal_customer_code` / `branch_code` are left empty in the header CSV.
 
+## OCR-reliability watch list (`review_customers.csv`)
+
+Some suppliers' documents are systematically mis-read by the OCR (cells split or
+shifted, column headers dropped, quantities missing). For those customers the
+transcription should never be trusted without a human checking it. List them in
+**`review_customers.csv`** in the project root:
+
+```csv
+customer_name,reason
+Circle United General Trading Co,Pages 2-5 lose the Total Amount header; page 1 splits the bilingual description cell
+Tawseel General Trading WLL Co,Qty-by-Unit layout needs manual verification
+```
+
+- `customer_name` — the customer as it appears on the PO letterhead (Arabic or
+  English); `reason` — free text shown to the reviewer. Lines starting with `#`
+  are comments.
+- The file is re-read on every transcription, no restart needed. A missing or
+  broken file is ignored (matching simply finds nothing).
+- Matching is tolerant: case/punctuation-insensitive, Arabic letter variants
+  (أ/إ/آ→ا, ى→ي, ة→ه, diacritics dropped) are folded, and the name matches when
+  either side contains the other (minimum 4 characters), so `Circle United`
+  matches `Circle United General Trading Co`.
+- When a transcription matches a listed customer, the app sets `needs_review`
+  with the `review_reason` in the transcription API response and in the stored
+  metadata; the result page shows an amber "review before use" banner and the
+  admin documents table badges the document. Adding a customer to the file also
+  flags its **existing** documents retroactively in the admin table.
+- The CSV export schema is unchanged — the flag is advisory, for the review
+  workflow only.
+
 ## Column synonyms (`column_map.csv`)
 
 Each supplier prints its item-table headers differently. The app ships with built-in

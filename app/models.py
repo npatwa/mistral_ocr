@@ -90,6 +90,12 @@ class Transcription(BaseModel):
     # document's majority layout (the OCR dropped or transposed cells) and
     # was re-aligned during CSV conversion; surfaced in the API response.
     layout_warnings: list[str] = []
+    # True when the issuing customer is on the OCR-reliability watch list
+    # (review_customers.csv): the OCR is known to mis-read this customer's
+    # documents (split/shifted cells, dropped headers), so the output must
+    # be reviewed by a human before it is trusted.
+    needs_review: bool = False
+    review_reason: str = ""
 
 
 ALLOWED_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
