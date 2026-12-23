@@ -1841,6 +1841,51 @@ def _build_items_csv(
                         continue
                     break
 
+            # Circle Co 235908 pages 2-5: the OCR dropped the Total Amount
+            # header and misplaced the U-Gross label two cells right, so the
+            # line total lands under a meaningless key and no total-* source
+            # fires - and those pages are the document's header majority, so
+            # the layout consensus cannot flag them either. A purchase line
+            # is self-checking: when the total is empty and exactly one
+            # money-like cell matches quantity x net price, that cell is the
+            # line total.
+            if (
+                not item["total_amount"].strip()
+                and item["price"].strip()
+                and (item["piece_quantity"].strip() or item["case_quantity"].strip())
+            ):
+                total_price_num = _numeric_value(item["price"])
+                total_qty_num = _numeric_value(item["piece_quantity"]) or (
+                    _numeric_value(item["case_quantity"])
+                )
+                if total_price_num and total_qty_num:
+                    expected_total = total_qty_num * total_price_num
+                    total_tolerance = max(0.02, expected_total * 0.005)
+                    total_matches = []
+                    for key, value in row.items():
+                        text = (value or "").replace(",", "").strip()
+                        if (
+                            not text
+                            or "%" in text
+                            or not re.fullmatch(r"\d+(?:\.\d{1,3})?", text)
+                        ):
+                            continue
+                        cell_num = float(text)
+                        if cell_num > 0 and abs(cell_num - expected_total) <= total_tolerance:
+                            total_matches.append((text, cell_num))
+                    if total_matches:
+                        # The largest matching cell wins (duplicates share
+                        # the same value; a stray equal cell is a coincidence
+                        # with no better claim).
+                        item["total_amount"] = max(
+                            total_matches, key=lambda m: m[1]
+                        )[0]
+                        logger.info(
+                            "page %d: line total %s recovered from qty x price arithmetic",
+                            page_number,
+                            item["total_amount"],
+                        )
+
             serial = _pick(row, ["serial_no", "sr", "sr_no", "line"])
             if not serial and line_hint:
                 serial = line_hint  # line number recovered from the item-code column
