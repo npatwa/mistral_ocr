@@ -6,6 +6,7 @@ const statusEl = document.getElementById("status");
 const timingsEl = document.getElementById("timings");
 const downloadCsvHeaderFooter = document.getElementById("download-csv-header-footer");
 const layoutWarningsEl = document.getElementById("layout-warnings");
+const reviewFlagEl = document.getElementById("review-flag");
 const result = document.getElementById("result");
 const transcriptionEl = document.getElementById("transcription");
 const annotationTable = document.getElementById("annotation-table");
@@ -368,6 +369,19 @@ transcribeForm.addEventListener("submit", async (event) => {
       const item = document.createElement("div");
       item.textContent = `\u26A0 ${warning}`;
       layoutWarningsEl.appendChild(item);
+    }
+    reviewFlagEl.textContent = "";
+    reviewFlagEl.hidden = !data.needs_review;
+    if (data.needs_review) {
+      reviewFlagEl.textContent =
+        "\u26A0 OCR reliability warning: this customer's documents are known to be "
+        + "mis-read by the OCR - review every value before use. ";
+      if (data.review_reason) {
+        const reason = document.createElement("span");
+        reason.className = "review-reason";
+        reason.textContent = "Reason: " + data.review_reason;
+        reviewFlagEl.appendChild(reason);
+      }
     }
     result.hidden = false;
     refreshHistory();

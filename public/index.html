@@ -100,6 +100,18 @@
       #status { color: var(--muted); font-size: 13px; min-height: 18px; margin-top: 4px; }
       #timings { color: var(--muted); font-size: 12px; margin-top: 6px; }
       #layout-warnings { color: #b45309; font-size: 12px; margin-top: 6px; }
+      #review-flag {
+        margin-top: 8px;
+        padding: 10px 12px;
+        border: 1px solid #f59e0b;
+        border-left: 4px solid #d97706;
+        background: #fffbeb;
+        color: #92400e;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      #review-flag .review-reason { font-weight: 400; }
       #timings span + span { margin-left: 14px; }
       .actions { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
       a.button {
@@ -275,6 +287,7 @@
         <div id="status"></div>
         <div id="timings" hidden></div>
         <div id="layout-warnings" hidden></div>
+        <div id="review-flag" hidden></div>
         <div id="result" hidden>
           <div id="transcription"></div>
           <h2>Document annotation</h2>
@@ -324,6 +337,6 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-    <script type="module" src="/app.js?v=3"></script>
+    <script type="module" src="/app.js?v=4"></script>
   </body>
 </html>

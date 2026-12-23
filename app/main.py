@@ -26,6 +26,7 @@ from .csv_convert import (
     transcription_to_header_csv,
 )
 from . import regression
+from . import review
 from .translate import translate_transcription
 from .models import is_supported_file
 from .transcribe import slice_pdf_pages, transcribe_document
@@ -292,6 +293,19 @@ async def transcribe(
         else ""
     )
     customer_profile = detect_customer_key(annotation_customer)
+    # OCR-reliability watch list: customers whose documents the OCR
+    # persistently mis-reads are flagged for human review on every
+    # transcription, and the flag is stored in the metadata/history so the
+    # admin page can badge them.
+    review_reason = review.match_review_customer(annotation_customer) or ""
+    if review_reason:
+        logger.warning(
+            "Customer %r is on the OCR-reliability watch list (%s) - flag for human review",
+            annotation_customer,
+            review_reason,
+        )
+    transcription.needs_review = bool(review_reason)
+    transcription.review_reason = review_reason
     if annotation_customer and not customer_profile:
         logger.warning(
             "Customer %r not found in customer_column_map.csv — default column interpretation used",
@@ -302,6 +316,8 @@ async def transcribe(
         "customer_name": annotation_customer,
         "customer_identified": bool(customer_profile),
         "customer_profile": customer_profile or "",
+        "needs_review": bool(review_reason),
+        "review_reason": review_reason,
         "page_start": history_start,
         "page_end": history_start + transcription.page_count - 1,
         "page_count": transcription.page_count,
@@ -331,6 +347,8 @@ async def transcribe(
                 "customer_name": annotation_customer,
                 "customer_identified": bool(customer_profile),
                 "customer_profile": customer_profile or "",
+                "needs_review": bool(review_reason),
+                "review_reason": review_reason,
                 "page_start": transcription_page_start,
                 "page_end": transcription_page_end,
                 "page_count": transcription.page_count,
@@ -500,6 +518,18 @@ def admin_documents():
                 else:
                     files["original"] = name
         meta_ratings = meta.get("ratings", {})
+        customer_name = str(entry.get("customer_name") or meta.get("customer_name", ""))
+        # Review flag: stored metadata or baseline reason wins (a document
+        # flagged at transcription time stays flagged); a live watch-list
+        # match flags existing documents retroactively when the customer is
+        # added to review_customers.csv later.
+        baseline = regression.read_baseline(store) if store.is_dir() else None
+        row_review_reason = (
+            str(meta.get("review_reason", ""))
+            or str((baseline or {}).get("review_reason", ""))
+            or review.match_review_customer(customer_name)
+            or ""
+        )
         documents.append(
             {
                 "transcription_id": tid,
@@ -509,9 +539,11 @@ def admin_documents():
                 "page_start": entry.get("page_start"),
                 "page_end": entry.get("page_end"),
                 "page_count": entry.get("page_count"),
-                "customer_name": entry.get("customer_name", ""),
+                "customer_name": customer_name,
                 "customer_identified": entry.get("customer_identified"),
                 "customer_profile": entry.get("customer_profile", ""),
+                "needs_review": bool(row_review_reason),
+                "review_reason": row_review_reason,
                 "timings": entry.get("timings") or meta.get("timings") or {},
                 "ratings": {
                     "items": entry.get("rating_items")
@@ -655,7 +687,12 @@ def regression_status():
     def document_row(tid: str, file_name: str, customer_name: str, transcribed_at: str) -> dict:
         store = STORE_DIR / _safe_component(tid)
         baseline = regression.read_baseline(store) if store.is_dir() else None
+        stored_reason = str((baseline or {}).get("review_reason", ""))
+        live_reason = review.match_review_customer(customer_name) or ""
+        row_review_reason = stored_reason or live_reason
         return {
+            "needs_review": bool(row_review_reason),
+            "review_reason": row_review_reason,
             "transcription_id": tid,
             "file_name": file_name or (baseline or {}).get("file_name", ""),
             "customer_name": customer_name or (baseline or {}).get("customer_name", ""),

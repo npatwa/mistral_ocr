@@ -69,7 +69,13 @@ function customerCell(doc) {
   const profile = doc.customer_profile
     ? '<div class="sub">profile: ' + escapeHtml(doc.customer_profile) + "</div>"
     : "";
-  return escapeHtml(name || "(unknown)") + badge + profile;
+  const review = doc.needs_review
+    ? '<span class="badge warn">review</span>'
+      + (doc.review_reason
+        ? '<div class="sub">OCR watch list: ' + escapeHtml(doc.review_reason) + "</div>"
+        : "")
+    : "";
+  return escapeHtml(name || "(unknown)") + badge + review + profile;
 }
 
 function downloadsCell(doc) {
