@@ -825,6 +825,91 @@ def _repair_shifted_anchors(row: dict[str, str]) -> str | None:
     return None
 
 
+_TWO_MONEY_RE = re.compile(r"^(\d+\.\d{1,3})\s+(\d+\.\d{1,3})$")
+
+
+def _absorb_split_description(row: dict[str, str]) -> str | None:
+    """Merge an OCR-split description cell back and re-seat the shifted values.
+
+    Circle Co 235908 page 1: the printed description carries English and
+    Arabic in one cell, but the OCR emitted them as two cells, so every
+    value from the UOM cell on sits one column right of its header — the
+    uom column holds Arabic description text, the next column the UOM
+    word itself, the ordered-quantity column the Unit Qty value and the
+    U-Net price column the Disc% percentage. Detected by content: a pure
+    UOM word sitting to the right of the uom column while the uom column
+    itself holds non-UOM text. The fragments are merged back into the
+    description and every later value slides left into its proper
+    column; a trailing cell that holds two money amounts (the OCR also
+    merged U-Net Cost and Total into one cell there) is split back.
+    """
+    keys = list(row.keys())
+    if "uom" not in row or "description" not in row:
+        return None
+    u = keys.index("uom")
+    uom_value = (row.get("uom") or "").strip()
+    if not uom_value or _UOM_WORD_RE.fullmatch(uom_value):
+        return None
+    if not _count_letters(uom_value):
+        return None
+    j = next(
+        (
+            i
+            for i in range(u + 1, len(keys))
+            if _UOM_WORD_RE.fullmatch((row[keys[i]] or "").strip())
+        ),
+        None,
+    )
+    if j is None or j - u > 3:
+        return None
+    fragments = [(row[keys[k]] or "").strip() for k in range(u, j)]
+    if any(not _count_letters(fragment) for fragment in fragments):
+        return None
+    row["description"] = " ".join(
+        part
+        for part in [(row.get("description") or "").strip(), *fragments]
+        if part
+    )
+    uom_word = (row[keys[j]] or "").strip()
+    for k in range(u, j):
+        row[keys[k]] = ""
+    row["uom"] = uom_word
+    for k in range(j, len(keys) - 1):
+        row[keys[k]] = row[keys[k + 1]]
+    row[keys[-1]] = ""
+    _split_merged_money_cell(row)
+    return "OCR-split description cell merged back; shifted values re-seated"
+
+
+def _split_merged_money_cell(row: dict[str, str]) -> None:
+    """Split a cell holding two KWD amounts (price + line total)."""
+    for key, value in row.items():
+        match = _TWO_MONEY_RE.match((value or "").strip())
+        if not match:
+            continue
+        first, second = match.group(1), match.group(2)
+        # The line total is the unit price times a positive quantity, so
+        # it is the larger of the pair in these LTR-emitted tables.
+        if float(second) >= float(first):
+            price_token, total_token = first, second
+        else:
+            price_token, total_token = second, first
+        row[key] = price_token
+        target = next(
+            (
+                name
+                for name in ("total", "total_amount")
+                if not (row.get(name) or "").strip()
+            ),
+            None,
+        )
+        if target is None:
+            target = "total_amount"
+            row.setdefault(target, "")
+        row[target] = total_token
+        return
+
+
 # Fixed schemas requested by the user.
 ITEM_COLUMNS = [
     "page",
@@ -1206,6 +1291,10 @@ def _build_items_csv(
                 if consensus and _realign_row_names(row, consensus):
                     notes.append("columns renamed to the majority layout")
                 note = _repair_shifted_anchors(row)
+                if note:
+                    notes.append(note)
+                    logger.info("page %d: %s", page_number, note)
+                note = _absorb_split_description(row)
                 if note:
                     notes.append(note)
                     logger.info("page %d: %s", page_number, note)
