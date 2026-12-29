@@ -8,3 +8,5 @@ uploads/
 *.log
 transcription_history.json
 transcription_store/
+layout_registry.json
+layout_registry_log.jsonl
