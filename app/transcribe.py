@@ -2,6 +2,7 @@ import base64
 import csv
 import io
 import json
+import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +25,20 @@ from .models import DocumentAnnotation, Transcription, TranscriptionPage
 # A rendered page darker than this fraction is considered a blank scan page
 # (copier produced an empty sheet) and is skipped by the image retry pass.
 _BLANK_INK_FRACTION = 0.02
+
+# OCR model selection. Both passes default to the moving mistral-ocr-latest
+# alias; pin them from .env to a versioned ID, or split generations to cut
+# cost - e.g. MISTRAL_OCR_MODEL=mistral-ocr-2512 (OCR 3, $2/1k pages,
+# $3/1k annotated) for the main pass while the poor-scan image retry keeps
+# the newest model for the hard pages. The two variables are independent:
+# setting only MISTRAL_OCR_MODEL leaves the retry on the alias. Read at
+# call time because load_dotenv() runs after this module is imported.
+def _main_ocr_model() -> str:
+    return os.environ.get("MISTRAL_OCR_MODEL", "mistral-ocr-latest")
+
+
+def _retry_ocr_model() -> str:
+    return os.environ.get("MISTRAL_OCR_RETRY_MODEL", "mistral-ocr-latest")
 
 # Issuer keywords: a header (letterhead) line naming the company /
 # association that issues the purchase order. Arabic: شركة (company),
@@ -253,7 +268,7 @@ def _retry_pages_as_images(
     def ocr_page(data_uri: str) -> str | None:
         try:
             retry = client.ocr.process(
-                model="mistral-ocr-latest",
+                model=_retry_ocr_model(),
                 document=ImageURLChunk(image_url=data_uri),
                 include_image_base64=False,
             )
@@ -407,7 +422,7 @@ def transcribe_document(
 
     ocr_started = time.perf_counter()
     ocr_response = client.ocr.process(
-        model="mistral-ocr-latest",
+        model=_main_ocr_model(),
         document=DocumentURLChunk(document_url=signed_url.url),
         document_annotation_format=response_format_from_pydantic_model(
             DocumentAnnotation

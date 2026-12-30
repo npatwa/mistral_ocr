@@ -73,6 +73,31 @@ image and keeps whichever pass produces more usable item rows. Documents that
 transcribe normally on the first pass are never re-processed. This uses
 `pymupdf` (installed with the requirements) to render pages locally.
 
+### OCR model selection
+
+Both OCR passes (the main document pass and the poor-scan image retry) call
+the moving `mistral-ocr-latest` alias by default. Pin them from `.env` to a
+versioned model ID, or split generations to cut cost:
+
+```env
+# e.g. the cheaper OCR 3 for the main pass, newest model for hard pages:
+MISTRAL_OCR_MODEL=mistral-ocr-2512
+MISTRAL_OCR_RETRY_MODEL=mistral-ocr-latest
+```
+
+- `MISTRAL_OCR_MODEL` — the main transcription + annotation pass.
+- `MISTRAL_OCR_RETRY_MODEL` — the poor-scan per-page image retry.
+  Independent of the main setting: if only `MISTRAL_OCR_MODEL` is set, the
+  retry stays on the alias.
+- List price reference (check Mistral's pricing page for current rates):
+  OCR 3 (`mistral-ocr-2512`) is $2 per 1,000 pages ($3 annotated); OCR 4.1
+  (`mistral-ocr-4-1`) is $4 ($5 annotated); the Batch API halves both.
+- Before switching the main pass to an older/cheaper model, re-transcribe a
+  few known documents and compare the CSVs: pinned baselines and the
+  per-customer regression guard make the diff easy to see. All layout
+  repairs were built from the newest model's failure modes, and an older
+  model mis-reads different things.
+
 ## Customer mapping (`mappings.csv`)
 
 The header CSV maps the document's customer name and branch to your internal codes. Maintain this in **`mappings.csv`** in the project root:
