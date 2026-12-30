@@ -76,13 +76,15 @@ transcribe normally on the first pass are never re-processed. This uses
 ### OCR model selection
 
 Both OCR passes (the main document pass and the poor-scan image retry) call
-the moving `mistral-ocr-latest` alias by default. Pin them from `.env` to a
-versioned model ID, or split generations to cut cost:
+the moving `mistral-ocr-latest` alias by default (currently the OCR 4.1
+generation). Pin them from `.env` to a versioned model ID if you want to
+freeze the generation — recommended, and required to keep OCR confidence
+scores stable (see the next section):
 
 ```env
-# e.g. the cheaper OCR 3 for the main pass, newest model for hard pages:
-MISTRAL_OCR_MODEL=mistral-ocr-2512
-MISTRAL_OCR_RETRY_MODEL=mistral-ocr-latest
+# Pin both passes to the OCR 4.1 generation:
+MISTRAL_OCR_MODEL=mistral-ocr-4-1
+MISTRAL_OCR_RETRY_MODEL=mistral-ocr-4-1
 ```
 
 - `MISTRAL_OCR_MODEL` — the main transcription + annotation pass.
@@ -97,6 +99,41 @@ MISTRAL_OCR_RETRY_MODEL=mistral-ocr-latest
   per-customer regression guard make the diff easy to see. All layout
   repairs were built from the newest model's failure modes, and an older
   model mis-reads different things.
+
+### OCR confidence scores
+
+Every transcription reports how confident the OCR model was about what it
+read, as a 0–1 score shown in the UI:
+
+- **High** (green) — at or above `MISTRAL_OCR_CONFIDENCE_GOOD` (default
+  `0.9`). The output read cleanly.
+- **Medium** (amber) — between the good threshold and
+  `MISTRAL_OCR_CONFIDENCE_FLOOR` (default `0.75`). Spot-check the output.
+- **Low** (red) — below the floor. Carefully review every value; a warning
+  is also written to the server log.
+- No indicator at all when the model returned no scores.
+
+How it works: the app requests per-page confidence scores from the OCR API
+(`confidence_scores_granularity`, default `page`; set
+`MISTRAL_OCR_CONFIDENCE_GRANULARITY` to `block`, `word`, or `off`). The
+document score is a length-weighted mean of the page averages, floored by
+the weakest page's score, so one badly mis-read page cannot hide behind a
+good average. Pages repaired by the poor-scan image retry carry the weaker
+of the two passes' scores. The score is stored in the transcription
+metadata and history and badged on the admin documents page alongside the
+review flag.
+
+- **OCR 4.x required.** Confidence scores are only returned by the OCR 4
+  generation (`mistral-ocr-latest` currently resolves to 4.1). Older
+  models — including the cheaper OCR 3 (`mistral-ocr-2512`) — return no
+  scores, and the app silently hides the indicator. If you pin
+  `MISTRAL_OCR_MODEL`, pin an OCR 4.x model (e.g. `mistral-ocr-4-1`) to
+  keep confidence reporting.
+- **Thresholds are placeholders.** 0.9 / 0.75 were chosen without ground
+  truth. Once enough documents have been transcribed (and their CSVs
+  verified), calibrate both values in `.env` against the pinned baselines:
+  lower the floor until known-good documents stop landing in red, and
+  raise the good threshold until known-bad scans stop landing in green.
 
 ## Customer mapping (`mappings.csv`)
 

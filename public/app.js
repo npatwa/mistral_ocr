@@ -7,6 +7,7 @@ const timingsEl = document.getElementById("timings");
 const downloadCsvHeaderFooter = document.getElementById("download-csv-header-footer");
 const layoutWarningsEl = document.getElementById("layout-warnings");
 const reviewFlagEl = document.getElementById("review-flag");
+const ocrConfidenceEl = document.getElementById("ocr-confidence");
 const result = document.getElementById("result");
 const transcriptionEl = document.getElementById("transcription");
 const annotationTable = document.getElementById("annotation-table");
@@ -227,6 +228,40 @@ fileInput.addEventListener("change", () => openViewer(fileInput.files?.[0]));
 
 // Show the pipeline stage timings (seconds) reported by the server:
 // button press -> OCR API call, Mistral OCR transcription, markdown -> CSV.
+// OCR confidence indicator. The server buckets the aggregated score into
+// high/medium/low (thresholds are env-tunable server-side); an absent score
+// (older OCR model or confidence disabled) leaves the level empty and the
+// chip stays hidden instead of guessing.
+function renderOcrConfidence(data) {
+  if (!ocrConfidenceEl) return;
+  const level = data.confidence_level || "";
+  const score = Number(data.ocr_confidence);
+  if (!level || !Number.isFinite(score)) {
+    ocrConfidenceEl.hidden = true;
+    ocrConfidenceEl.textContent = "";
+    ocrConfidenceEl.className = "";
+    return;
+  }
+  const pages = Array.isArray(data.page_confidences)
+    ? data.page_confidences.filter((value) => value !== null && value !== undefined)
+    : [];
+  const weakest = pages.length ? Math.min(...pages) : null;
+  let label;
+  if (level === "low") {
+    label = `Low OCR confidence: ${(score * 100).toFixed(0)}% - carefully review the output before use`;
+  } else if (level === "medium") {
+    label = `Medium OCR confidence: ${(score * 100).toFixed(0)}% - spot-check the output`;
+  } else {
+    label = `High OCR confidence: ${(score * 100).toFixed(0)}%`;
+  }
+  if (weakest !== null && weakest < score - 0.001) {
+    label += ` (weakest page ${(weakest * 100).toFixed(0)}%)`;
+  }
+  ocrConfidenceEl.hidden = false;
+  ocrConfidenceEl.className = level;
+  ocrConfidenceEl.textContent = label;
+}
+
 function renderTimings(timings) {
   if (!timingsEl) return;
   if (!timings || typeof timings !== "object") {
@@ -383,6 +418,7 @@ transcribeForm.addEventListener("submit", async (event) => {
         reviewFlagEl.appendChild(reason);
       }
     }
+    renderOcrConfidence(data);
     result.hidden = false;
     refreshHistory();
   } catch (error) {

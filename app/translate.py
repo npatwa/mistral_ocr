@@ -2,7 +2,9 @@ import json
 import logging
 import re
 
-from mistralai import Mistral, SDKError, UserMessage
+from mistralai.client import Mistral
+from mistralai.client.errors.sdkerror import SDKError
+from mistralai.client.models.usermessage import UserMessage
 
 from .csv_convert import contains_arabic
 from .models import Transcription
