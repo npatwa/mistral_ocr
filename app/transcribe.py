@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from mistralai import DocumentURLChunk, ImageURLChunk, Mistral
+from mistralai.client import Mistral
 from mistralai.extra import response_format_from_pydantic_model
 
 from .csv_convert import (
@@ -19,6 +19,7 @@ from .csv_convert import (
     merge_missing_columns,
     transcription_to_csv,
 )
+from . import confidence
 from .customer_profile import activate, deactivate
 from .models import DocumentAnnotation, Transcription, TranscriptionPage
 
@@ -39,6 +40,28 @@ def _main_ocr_model() -> str:
 
 def _retry_ocr_model() -> str:
     return os.environ.get("MISTRAL_OCR_RETRY_MODEL", "mistral-ocr-latest")
+
+
+# Confidence-score granularity requested from the OCR API (OCR 4.x only).
+# "page" returns average/minimum confidence per page; "block" and "word"
+# return progressively finer scores. An empty value or "off" disables the
+# request (response pages carry no confidence_scores at all).
+def _confidence_granularity() -> str | None:
+    raw = (os.environ.get("MISTRAL_OCR_CONFIDENCE_GRANULARITY", "page") or "").strip().lower()
+    if raw in ("", "off", "none", "disabled"):
+        return None
+    if raw in ("page", "block", "word"):
+        return raw
+    return "page"
+
+
+def _weaker(a: float | None, b: float | None) -> float | None:
+    """The lower of two confidence scores, tolerating missing entries."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a, b)
 
 # Issuer keywords: a header (letterhead) line naming the company /
 # association that issues the purchase order. Arabic: شركة (company),
@@ -208,6 +231,7 @@ def _retry_pages_as_images(
     file_name: str,
     annotation,
     timings: dict[str, float] | None = None,
+    page_confidences: list[float | None] | None = None,
 ) -> bool:
     """Re-OCR poor pages as high-DPI images.
 
@@ -269,19 +293,27 @@ def _retry_pages_as_images(
         try:
             retry = client.ocr.process(
                 model=_retry_ocr_model(),
-                document=ImageURLChunk(image_url=data_uri),
+                document={"type": "image_url", "image_url": data_uri},
                 include_image_base64=False,
+                # Score the retry pass too: pages whose content is replaced
+                # or merged should carry the confidence of what replaced
+                # them, not the confidence of the discarded PDF pass.
+                include_blocks=True,
+                confidence_scores_granularity=_confidence_granularity(),
             )
         except Exception:
             return None
         retry_pages = retry.pages or []
         if not retry_pages:
             return None
-        return retry_pages[0].markdown or ""
+        return (
+            retry_pages[0].markdown or "",
+            confidence.extract_page_confidence(retry_pages[0]),
+        )
 
     workers = min(4, len(candidates))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        image_markdowns = list(
+        image_results = list(
             pool.map(ocr_page, [data_uri for _, _, data_uri in candidates])
         )
 
@@ -289,8 +321,8 @@ def _retry_pages_as_images(
     # fallback — unchanged logic).
     changed = False
     retried = 0
-    for (position, _index, _data_uri), markdown in zip(
-        candidates, image_markdowns
+    for (position, _index, _data_uri), (markdown, retry_confidence) in zip(
+        candidates, image_results
     ):
         if markdown is None:
             continue
@@ -317,6 +349,14 @@ def _retry_pages_as_images(
                     m_rows, m_qty = _row_scores(file_name, [candidate], annotation)
                     if m_rows >= rows - 2 and m_qty > qty_rows:
                         page["markdown"] = merged
+                        # The merged page mixes PDF-pass and image-pass
+                        # output: carry the weaker of the two scores so a
+                        # shaky image pass cannot inflate the page's
+                        # reported confidence.
+                        if page_confidences is not None:
+                            page_confidences[position] = _weaker(
+                                page_confidences[position], retry_confidence
+                            )
                         changed = True
                         continue
                 except Exception:
@@ -333,6 +373,8 @@ def _retry_pages_as_images(
             better = False
         if better:
             page["markdown"] = markdown
+            if page_confidences is not None:
+                page_confidences[position] = retry_confidence
             changed = True
     return finish_timing(retried, changed)
 
@@ -423,17 +465,31 @@ def transcribe_document(
     ocr_started = time.perf_counter()
     ocr_response = client.ocr.process(
         model=_main_ocr_model(),
-        document=DocumentURLChunk(document_url=signed_url.url),
+        # SDK 2.x: chunks are passed as plain dicts (the SDK's own examples
+        # do the same); DocumentURLChunk no longer exists at the top level.
+        document={"type": "document_url", "document_url": signed_url.url},
         document_annotation_format=response_format_from_pydantic_model(
             DocumentAnnotation
         ),
         document_annotation_prompt=DOCUMENT_ANNOTATION_PROMPT,
         include_image_base64=False,
+        # Confidence scores (OCR 4.x only - older model generations do not
+        # return them): page-level average/minimum per page, used to signal
+        # transcription reliability in the UI.
+        include_blocks=True,
+        confidence_scores_granularity=_confidence_granularity(),
     )
 
     pages = [
         {"index": page.index, "markdown": page.markdown or ""}
         for page in (ocr_response.pages or [])
+    ]
+
+    # Per-page OCR confidence (average score) aligned with ``pages`` by list
+    # position; entries are None when the API returned no score (confidence
+    # disabled, older model generation, or unexpected shape).
+    page_confidences: list[float | None] = [
+        confidence.extract_page_confidence(page) for page in (ocr_response.pages or [])
     ]
 
     annotation = ocr_response.document_annotation
@@ -470,7 +526,8 @@ def transcribe_document(
                 )
             ):
                 _retry_pages_as_images(
-                    client, content, pages, file_name, annotation, timings
+                    client, content, pages, file_name, annotation, timings,
+                    page_confidences,
                 )
         except Exception:
             pass
@@ -489,4 +546,12 @@ def transcribe_document(
         annotation=annotation,
         created_at=datetime.now(timezone.utc).isoformat(),
         text_layer=_pdf_text_layer(content),
+        ocr_confidence=confidence.aggregate_confidences(
+            [
+                (score, len((pages[i].get("markdown") or "")))
+                for i, score in enumerate(page_confidences)
+                if score is not None
+            ]
+        ),
+        page_confidences=page_confidences,
     )

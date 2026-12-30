@@ -112,6 +112,29 @@
         font-weight: 600;
       }
       #review-flag .review-reason { font-weight: 400; }
+      #ocr-confidence {
+        margin-top: 8px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        display: inline-block;
+      }
+      #ocr-confidence.high {
+        border: 1px solid #16a34a;
+        background: #f0fdf4;
+        color: #166534;
+      }
+      #ocr-confidence.medium {
+        border: 1px solid #f59e0b;
+        background: #fffbeb;
+        color: #92400e;
+      }
+      #ocr-confidence.low {
+        border: 1px solid #dc2626;
+        background: #fef2f2;
+        color: #991b1b;
+      }
       #timings span + span { margin-left: 14px; }
       .actions { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
       a.button {
@@ -288,6 +311,7 @@
         <div id="timings" hidden></div>
         <div id="layout-warnings" hidden></div>
         <div id="review-flag" hidden></div>
+        <div id="ocr-confidence" hidden></div>
         <div id="result" hidden>
           <div id="transcription"></div>
           <h2>Document annotation</h2>
@@ -337,6 +361,6 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-    <script type="module" src="/app.js?v=4"></script>
+    <script type="module" src="/app.js?v=5"></script>
   </body>
 </html>

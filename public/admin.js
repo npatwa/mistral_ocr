@@ -75,7 +75,20 @@ function customerCell(doc) {
         ? '<div class="sub">OCR watch list: ' + escapeHtml(doc.review_reason) + "</div>"
         : "")
     : "";
-  return escapeHtml(name || "(unknown)") + badge + review + profile;
+  const confidence = doc.confidence_level
+    ? '<span class="badge '
+      + (doc.confidence_level === "high"
+        ? "ok"
+        : doc.confidence_level === "low"
+        ? "bad"
+        : "warn")
+      + '">conf '
+      + (doc.ocr_confidence != null
+        ? Math.round(Number(doc.ocr_confidence) * 100) + "%"
+        : escapeHtml(doc.confidence_level))
+      + "</span>"
+    : "";
+  return escapeHtml(name || "(unknown)") + badge + review + confidence + profile;
 }
 
 function downloadsCell(doc) {

@@ -96,6 +96,19 @@ class Transcription(BaseModel):
     # be reviewed by a human before it is trusted.
     needs_review: bool = False
     review_reason: str = ""
+    # Aggregated OCR confidence (0..1) for the whole document, from the
+    # OCR API's per-page confidence_scores (OCR 4.x models only). None
+    # when confidence was unavailable - the UI hides the indicator rather
+    # than guessing. Length-weighted page mean, floored by the weakest
+    # page's score; see app/confidence.py.
+    ocr_confidence: float | None = None
+    # Per-page average confidence, aligned with ``pages`` by list position
+    # (None entries where the API returned no score for that page).
+    page_confidences: list[float | None] = []
+    # Bucketed confidence level: "high", "medium", "low", or "" (no
+    # confidence available). Computed server-side from env-tunable
+    # thresholds so the UI, admin page and history all agree.
+    confidence_level: str = ""
 
 
 ALLOWED_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"}

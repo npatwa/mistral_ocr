@@ -16,8 +16,8 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from mistralai import Mistral
-from mistralai.models import SDKError
+from mistralai.client import Mistral
+from mistralai.client.errors.sdkerror import SDKError
 
 from .customer_profile import detect_customer_key
 from .csv_convert import (
@@ -27,6 +27,7 @@ from .csv_convert import (
 )
 from . import regression
 from . import review
+from . import confidence as ocr_confidence_mod
 from .translate import translate_transcription
 from .models import is_supported_file
 from .transcribe import slice_pdf_pages, transcribe_document
@@ -306,6 +307,20 @@ async def transcribe(
         )
     transcription.needs_review = bool(review_reason)
     transcription.review_reason = review_reason
+    # OCR confidence bucketing: thresholds are env-tunable so they can be
+    # recalibrated against pinned regression baselines without a redeploy
+    # of the frontend. An absent score (older OCR model, granularity
+    # disabled) leaves the level empty and the UI hides the indicator.
+    confidence_level = ocr_confidence_mod.confidence_level(
+        transcription.ocr_confidence
+    )
+    if confidence_level == "low":
+        logger.warning(
+            "Low OCR confidence %.3f for %r - treat the transcription as unreliable",
+            transcription.ocr_confidence,
+            file.filename,
+        )
+    transcription.confidence_level = confidence_level
     if annotation_customer and not customer_profile:
         logger.warning(
             "Customer %r not found in customer_column_map.csv — default column interpretation used",
@@ -318,6 +333,8 @@ async def transcribe(
         "customer_profile": customer_profile or "",
         "needs_review": bool(review_reason),
         "review_reason": review_reason,
+        "ocr_confidence": transcription.ocr_confidence,
+        "confidence_level": confidence_level,
         "page_start": history_start,
         "page_end": history_start + transcription.page_count - 1,
         "page_count": transcription.page_count,
@@ -349,6 +366,9 @@ async def transcribe(
                 "customer_profile": customer_profile or "",
                 "needs_review": bool(review_reason),
                 "review_reason": review_reason,
+                "ocr_confidence": transcription.ocr_confidence,
+                "page_confidences": transcription.page_confidences,
+                "confidence_level": confidence_level,
                 "page_start": transcription_page_start,
                 "page_end": transcription_page_end,
                 "page_count": transcription.page_count,
@@ -544,6 +564,11 @@ def admin_documents():
                 "customer_profile": entry.get("customer_profile", ""),
                 "needs_review": bool(row_review_reason),
                 "review_reason": row_review_reason,
+                "ocr_confidence": entry.get("ocr_confidence")
+                if entry.get("ocr_confidence") is not None
+                else meta.get("ocr_confidence"),
+                "confidence_level": entry.get("confidence_level")
+                or meta.get("confidence_level", ""),
                 "timings": entry.get("timings") or meta.get("timings") or {},
                 "ratings": {
                     "items": entry.get("rating_items")
