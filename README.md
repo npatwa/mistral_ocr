@@ -166,6 +166,23 @@ Pack Qty,quantity
 - The file is re-read automatically when it changes — no restart needed. A missing or
   broken file is ignored and the built-in mappings keep working.
 
+## Shared issuer-layout registry (multi-tenant promotion)
+
+When this app is sold to multiple FMCG companies receiving POs from the same
+stores, each deployment learns issuer layouts privately. Validated layout
+profiles can be **promoted** into a shared registry that every deployment
+can use - with a machine-enforced scrub gate that rejects any profile
+carrying item data, prices, barcodes or buyer codes, and an append-only
+audit log showing exactly what was shared.
+
+See `docs/LAYOUT_REGISTRY.md` for the profile schema, the rejection rules
+and the CLI:
+
+```bash
+python -m app.layout_registry promote profile.json   # validate + merge + audit
+python -m app.layout_registry export --tenant acme   # "what did we ever share?"
+```
+
 ## API (curl examples)
 
 ```bash
