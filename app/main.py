@@ -1,6 +1,8 @@
-import json
+import csv
 import hashlib
 import hmac
+import io
+import json
 import logging
 import os
 import re
@@ -419,6 +421,54 @@ def download(transcription_id: str, request: Request):
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
     )
+
+
+@app.get("/api/transcriptions/{transcription_id}/grid")
+def csv_grid(transcription_id: str, request: Request):
+    """One transcription's generated CSV as a JSON grid for the in-app viewer.
+
+    Serves the same content as the download endpoint (items or header CSV)
+    but parsed into columns + rows with Python's csv module, so the browser
+    gets well-formed cells (quoted commas, embedded newlines) without
+    having to re-implement CSV parsing client-side. The ultimate check of a
+    transcription is the generated CSV itself, so the result page renders
+    it as a spreadsheet instead of forcing a download to inspect it.
+    """
+    transcription = transcriptions.get(transcription_id)
+    if transcription is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Transcription not found. Upload the document again.",
+        )
+
+    part = request.query_params.get("part", "items")
+    base_name = csv_base_name(transcription)
+    if part in ("header", "summary"):
+        csv_content = transcription_to_header_csv(transcription)
+        file_name = f"{base_name}_header.csv"
+    else:
+        csv_content = transcription_to_csv(transcription)
+        file_name = f"{base_name}_items.csv"
+
+    # Keep the generated CSV next to the archived original PDF, exactly as
+    # the download endpoint does (refreshes the archive if the CSV changed).
+    _store_generated_csv(_store_dir(transcription_id), file_name, csv_content)
+
+    rows = list(csv.reader(io.StringIO(csv_content)))
+    columns = rows[0] if rows else []
+    data_rows = rows[1:] if rows else []
+    # Normalize ragged rows so the table renderer never hits undefined cells.
+    width = len(columns)
+    data_rows = [row + [""] * (width - len(row)) for row in data_rows]
+
+    return {
+        "transcription_id": transcription_id,
+        "part": "header" if part in ("header", "summary") else "items",
+        "file_name": file_name,
+        "columns": columns,
+        "rows": data_rows,
+        "row_count": len(data_rows),
+    }
 
 
 # --- Admin authentication -------------------------------------------------
