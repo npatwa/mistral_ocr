@@ -28,8 +28,183 @@ const repeatModal = document.getElementById("repeat-modal");
 const repeatMessage = document.getElementById("repeat-message");
 const repeatAnywayBtn = document.getElementById("repeat-anyway");
 const repeatCancelBtn = document.getElementById("repeat-cancel");
+const csvViewerEl = document.getElementById("csv-viewer");
+const csvTable = document.getElementById("csv-table");
+const csvFilterInput = document.getElementById("csv-filter");
+const csvCount = document.getElementById("csv-count");
+const csvEmpty = document.getElementById("csv-empty");
+const csvError = document.getElementById("csv-error");
+const csvTabItems = document.getElementById("csv-tab-items");
+const csvTabHeader = document.getElementById("csv-tab-header");
 
 let currentTranscriptionId = null;
+
+// --- Excel-style CSV viewer -----------------------------------------------
+// The generated CSVs are the ultimate test of a transcription, so they are
+// rendered as a sortable, filterable spreadsheet in the result pane instead
+// of forcing a download. Data comes from /grid (server parses the CSV with
+// Python's csv module); the viewer only fetches, caches, sorts and filters.
+const csvState = {
+  part: "items",
+  grids: {}, // part -> {columns, rows}
+  loading: false,
+  sortCol: null,
+  sortDir: 1,
+};
+
+function csvCellKey(value) {
+  const text = String(value == null ? "" : value).replace(/[",\\s]/g, "");
+  if (text !== "" && Number.isFinite(Number(text))) return Number(text);
+  return null;
+}
+
+function csvSortedRows() {
+  const grid = csvState.grids[csvState.part];
+  if (!grid) return [];
+  const query = (csvFilterInput.value || "").trim().toLowerCase();
+  let rows = grid.rows;
+  if (query) {
+    rows = rows.filter((row) =>
+      row.some((cell) => String(cell == null ? "" : cell).toLowerCase().includes(query))
+    );
+  }
+  if (csvState.sortCol != null && csvState.sortCol < grid.columns.length) {
+    const col = csvState.sortCol;
+    const dir = csvState.sortDir;
+    rows = [...rows].sort((a, b) => {
+      const na = csvCellKey(a[col]);
+      const nb = csvCellKey(b[col]);
+      if (na != null && nb != null) return (na - nb) * dir;
+      if (na != null) return -1; // numbers before text, matching Excel
+      if (nb != null) return 1;
+      const sa = String(a[col] == null ? "" : a[col]).toLowerCase();
+      const sb = String(b[col] == null ? "" : b[col]).toLowerCase();
+      if (sa === "" && sb !== "") return 1; // empty cells last
+      if (sb === "" && sa !== "") return -1;
+      return sa.localeCompare(sb, "ar");
+    });
+  }
+  return rows;
+}
+
+function renderCsvGrid() {
+  const grid = csvState.grids[csvState.part];
+  csvTable.textContent = "";
+  csvEmpty.hidden = true;
+  csvError.hidden = true;
+  if (csvState.loading) {
+    csvCount.textContent = "Loading\u2026";
+    return;
+  }
+  if (!grid) return;
+  const rows = csvSortedRows();
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  const corner = document.createElement("th");
+  corner.className = "row-no";
+  corner.textContent = "#";
+  headRow.appendChild(corner);
+  grid.columns.forEach((name, index) => {
+    const th = document.createElement("th");
+    th.textContent = name;
+    th.title = "Click to sort";
+    if (csvState.sortCol === index) {
+      const arrow = document.createElement("span");
+      arrow.className = "sort-arrow";
+      arrow.textContent = csvState.sortDir === 1 ? "\u25B4" : "\u25BE";
+      th.appendChild(arrow);
+    }
+    th.addEventListener("click", () => {
+      if (csvState.sortCol === index) {
+        csvState.sortDir = -csvState.sortDir;
+      } else {
+        csvState.sortCol = index;
+        csvState.sortDir = 1;
+      }
+      renderCsvGrid();
+    });
+    headRow.appendChild(th);
+  });
+  thead.appendChild(headRow);
+  csvTable.appendChild(thead);
+
+  const tbody = document.createElement("tbody");
+  rows.forEach((row, position) => {
+    const tr = document.createElement("tr");
+    const no = document.createElement("td");
+    no.className = "row-no";
+    no.textContent = String(position + 1);
+    tr.appendChild(no);
+    row.forEach((cell) => {
+      const td = document.createElement("td");
+      td.textContent = cell == null ? "" : String(cell);
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  csvTable.appendChild(tbody);
+
+  csvEmpty.hidden = rows.length > 0;
+  csvEmpty.textContent = query_is_active()
+    ? "No rows match the filter."
+    : "No rows to show.";
+  csvCount.textContent = `${rows.length} of ${grid.rows.length} row(s)`;
+}
+
+function query_is_active() {
+  return Boolean((csvFilterInput.value || "").trim());
+}
+
+async function loadCsvGrid(part) {
+  if (!currentTranscriptionId) return;
+  if (csvState.grids[part]) return; // cached
+  csvState.loading = true;
+  csvCount.textContent = "Loading\u2026";
+  try {
+    const response = await fetch(
+      `/api/transcriptions/${encodeURIComponent(currentTranscriptionId)}/grid?part=${part}`
+    );
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.detail || `HTTP ${response.status}`);
+    }
+    csvState.grids[part] = await response.json();
+  } catch (error) {
+    csvError.hidden = false;
+    csvError.textContent = `Could not load the ${part} CSV: ${error.message}`;
+  } finally {
+    csvState.loading = false;
+    renderCsvGrid();
+  }
+}
+
+function resetCsvViewer() {
+  csvState.part = "items";
+  csvState.grids = {};
+  csvState.sortCol = null;
+  csvState.sortDir = 1;
+  csvFilterInput.value = "";
+  csvTabItems.classList.add("active");
+  csvTabHeader.classList.remove("active");
+  csvTable.textContent = "";
+  csvCount.textContent = "";
+  csvEmpty.hidden = true;
+  csvError.hidden = true;
+}
+
+function selectCsvPart(part) {
+  csvState.part = part;
+  csvState.sortCol = null;
+  csvState.sortDir = 1;
+  csvTabItems.classList.toggle("active", part === "items");
+  csvTabHeader.classList.toggle("active", part === "header");
+  renderCsvGrid();
+  loadCsvGrid(part);
+}
+
+csvTabItems.addEventListener("click", () => selectCsvPart("items"));
+csvTabHeader.addEventListener("click", () => selectCsvPart("header"));
+csvFilterInput.addEventListener("input", () => renderCsvGrid());
 
 // --- CSV quality ratings ---------------------------------------------------
 function setRatingControlsEnabled(enabled) {
@@ -420,6 +595,8 @@ transcribeForm.addEventListener("submit", async (event) => {
     }
     renderOcrConfidence(data);
     result.hidden = false;
+    resetCsvViewer();
+    loadCsvGrid("items");
     refreshHistory();
   } catch (error) {
     statusEl.textContent = `Error: ${error.message}`;

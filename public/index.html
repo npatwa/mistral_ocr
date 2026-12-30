@@ -135,6 +135,83 @@
         background: #fef2f2;
         color: #991b1b;
       }
+      /* Excel-style CSV viewer: sticky header + row numbers, sortable
+         columns, filter box. Lives inside the result pane. */
+      .csv-viewer { margin-top: 14px; }
+      .csv-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+        flex-wrap: wrap;
+      }
+      .csv-tabs { display: flex; gap: 4px; }
+      .csv-tabs button {
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .csv-tabs button.active {
+        color: var(--text);
+        border-color: var(--accent);
+        background: rgba(255, 112, 0, 0.08);
+      }
+      #csv-filter {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--text);
+        padding: 4px 8px;
+        font-size: 12px;
+        min-width: 180px;
+      }
+      #csv-count { color: var(--muted); font-size: 12px; }
+      .csv-scroll {
+        max-height: 480px;
+        overflow: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--panel);
+      }
+      #csv-table { border-collapse: collapse; font-size: 12px; width: max-content; min-width: 100%; }
+      #csv-table th, #csv-table td {
+        border: 1px solid var(--border);
+        padding: 4px 8px;
+        text-align: left;
+        vertical-align: top;
+        white-space: nowrap;
+      }
+      #csv-table td { white-space: pre-wrap; max-width: 420px; }
+      #csv-table thead th {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: #20242f;
+        color: var(--muted);
+        font-weight: 600;
+        cursor: pointer;
+        user-select: none;
+      }
+      #csv-table thead th .sort-arrow { color: var(--accent); margin-left: 4px; }
+      #csv-table th.row-no, #csv-table td.row-no {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        background: #1c2029;
+        color: var(--muted);
+        text-align: right;
+        min-width: 34px;
+      }
+      #csv-table thead th.row-no { z-index: 3; cursor: default; }
+      #csv-table tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.02); }
+      #csv-table tbody tr:nth-child(even) td.row-no { background: #1e222c; }
+      #csv-table tbody tr:hover td { background: rgba(255, 112, 0, 0.06); }
+      #csv-empty { color: var(--muted); font-size: 12px; padding: 10px; }
+      #csv-error { color: #e5484d; font-size: 12px; padding: 10px; }
       #timings span + span { margin-left: 14px; }
       .actions { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
       a.button {
@@ -320,6 +397,21 @@
             <a class="button" id="download-csv" href="#" download>Download CSV (items)</a>
             <a class="button" id="download-csv-header-footer" href="#" download>Download CSV (header)</a>
           </div>
+          <div class="csv-viewer" id="csv-viewer">
+            <div class="csv-toolbar">
+              <div class="csv-tabs">
+                <button type="button" id="csv-tab-items" class="active">Items CSV</button>
+                <button type="button" id="csv-tab-header">Header CSV</button>
+              </div>
+              <input id="csv-filter" type="search" placeholder="Filter rows&hellip;" />
+              <span id="csv-count"></span>
+            </div>
+            <div class="csv-scroll" id="csv-scroll">
+              <table id="csv-table"></table>
+              <div id="csv-empty" hidden>No rows to show.</div>
+              <div id="csv-error" hidden></div>
+            </div>
+          </div>
           <div class="rate-row" id="rate-row">
             <span>Rate the CSV quality (1 = unusable, 5 = perfect):</span>
             <label>Items CSV
@@ -361,6 +453,6 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-    <script type="module" src="/app.js?v=5"></script>
+    <script type="module" src="/app.js?v=6"></script>
   </body>
 </html>

@@ -64,6 +64,20 @@ Two CSV files are generated per transcription, both named after the customer-pro
 
 Arabic values (item descriptions, discount/free-of-cost instructions, etc.) are translated to English automatically before the CSVs are written.
 
+### In-app CSV viewer
+
+The result page shows both generated CSVs as an Excel-style spreadsheet, so
+the ultimate check — the CSV itself — happens in the app instead of opening
+a downloaded file. Items CSV and Header CSV are tabs; the grid has a sticky
+header row, sticky row numbers, click-a-column-to-sort (numbers sort
+numerically, text sorts with Arabic collation, empty cells last) and a
+filter box that narrows rows to those containing the text. Downloads are
+unchanged. The grid is served by
+`GET /api/transcriptions/{id}/grid?part=items|header`, which parses the CSV
+server-side with Python's `csv` module (quoted commas, embedded newlines)
+and also refreshes the archived copy in the transcription store, exactly
+like the download endpoint.
+
 ### Poor-scan retry
 
 Low-quality scans occasionally make OCR return junk (or nothing) for the item
