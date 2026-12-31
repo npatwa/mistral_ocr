@@ -390,9 +390,10 @@
         <div id="review-flag" hidden></div>
         <div id="ocr-confidence" hidden></div>
         <div id="result" hidden>
-          <div id="transcription"></div>
-          <h2>Document annotation</h2>
-          <table class="annotation" id="annotation-table"></table>
+          <!-- Generated CSVs first: the ultimate check of a transcription,
+               placed at the top so it sits level with the PDF viewer on the
+               left for easy side-by-side comparison. -->
+          <h2>Generated CSVs</h2>
           <div class="actions">
             <a class="button" id="download-csv" href="#" download>Download CSV (items)</a>
             <a class="button" id="download-csv-header-footer" href="#" download>Download CSV (header)</a>
@@ -412,6 +413,10 @@
               <div id="csv-error" hidden></div>
             </div>
           </div>
+          <h2>Raw transcription</h2>
+          <div id="transcription"></div>
+          <h2>Document annotation</h2>
+          <table class="annotation" id="annotation-table"></table>
           <div class="rate-row" id="rate-row">
             <span>Rate the CSV quality (1 = unusable, 5 = perfect):</span>
             <label>Items CSV
@@ -453,6 +458,6 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-    <script type="module" src="/app.js?v=6"></script>
+    <script type="module" src="/app.js?v=7"></script>
   </body>
 </html>
