@@ -107,6 +107,20 @@ image and keeps whichever pass produces more usable item rows. Documents that
 transcribe normally on the first pass are never re-processed. This uses
 `pymupdf` (installed with the requirements) to render pages locally.
 
+**Suspect-page detection (scanned-down pages).** A skewed or vertically
+shifted scan is often read *marginally*: item rows and quantities come back,
+so the page looks healthy, but the barcode and item-code digit runs are lost
+on most rows. Because those anchors are what the row merge and the
+PDF text-layer rescue match on, such a page silently produces unusable CSV
+rows. When a page's anchored-row rate (rows carrying a barcode or item code)
+falls 0.25 or more below the document's best page — and the best page anchors
+most of its rows — the page is retried as a high-DPI image too. The retry is
+still only accepted when it scores strictly better, so this can never make a
+result worse; it only adds one image OCR call per genuinely suspect page.
+Documents without barcodes or item codes are never flagged. Flagged pages are
+logged as
+`page(s) N read with most barcode/item-code anchors missing`.
+
 ### OCR model selection
 
 Both OCR passes (the main document pass and the poor-scan image retry) call

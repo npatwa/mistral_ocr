@@ -2,6 +2,7 @@ import base64
 import csv
 import io
 import json
+import logging
 import os
 import re
 import time
@@ -24,9 +25,20 @@ from . import proforma
 from .customer_profile import activate, deactivate
 from .models import DocumentAnnotation, Transcription, TranscriptionPage
 
+logger = logging.getLogger("mistral-doc-app")
+
 # A rendered page darker than this fraction is considered a blank scan page
 # (copier produced an empty sheet) and is skipped by the image retry pass.
 _BLANK_INK_FRACTION = 0.02
+
+# A page whose barcode/item-code anchor rate falls this far below the
+# document's best page is flagged as a suspect read and retried as a
+# high-DPI image even though it produced rows and quantities (scanned-down
+# pages: OCR reads them marginally, losing the dense digit runs first).
+_ANCHOR_RATE_GAP = 0.25
+# The document-relative comparison only applies when the best page anchors
+# most of its rows; documents without barcodes/codes are never flagged.
+_ANCHOR_RATE_MIN = 0.6
 
 # OCR model selection. Both passes default to the moving mistral-ocr-latest
 # alias; pin them from .env to a versioned ID, or split generations to cut
@@ -171,8 +183,13 @@ def _data_row_count(markdown: str) -> int:
     return sum(1 for row in rows if any(_has_digit(value) for value in row.values()))
 
 
-def _row_scores(file_name: str, pages: list[dict], annotation) -> tuple[int, int]:
-    """(item rows, rows carrying a case/piece quantity) for the given pages."""
+def _row_scores(file_name: str, pages: list[dict], annotation) -> tuple[int, int, int]:
+    """(item rows, quantity rows, anchored rows) for the given pages.
+
+    Anchored rows carry a barcode or an item code - the unambiguous digit
+    runs a garbled scan loses first, and the keys the row-merge and the
+    text-layer rescue match on.
+    """
     transcription = Transcription(
         id="probe",
         file_name=file_name,
@@ -192,7 +209,44 @@ def _row_scores(file_name: str, pages: list[dict], annotation) -> tuple[int, int
         if (row.get("case_quantity") or "").strip()
         or (row.get("piece_quantity") or "").strip()
     )
-    return len(rows), qty_rows
+    anchored_rows = sum(
+        1
+        for row in rows
+        if (row.get("barcode") or "").strip() or (row.get("item_code") or "").strip()
+    )
+    return len(rows), qty_rows, anchored_rows
+
+
+def _suspect_page_positions(
+    scores: list[tuple[int, int, int]],
+) -> set[int]:
+    """Positions of pages whose read is suspect despite producing rows.
+
+    A scanned-down (or blurred) page is often read *marginally*: item rows
+    and some quantities come back, so the rows==0/qty_rows==0 triggers
+    never fire, but the barcode/item-code digit runs - the anchors every
+    later repair step matches on - are lost on most rows. Compare each
+    page's anchor rate against the document's best page: a large gap means
+    the page deserves an image-pass retry, which can only be accepted when
+    it scores strictly better. Documents without barcodes/codes (best rate
+    low everywhere) are never flagged.
+    """
+    rates: list[float | None] = []
+    best = 0.0
+    for rows, _qty, anchored in scores:
+        if rows <= 0:
+            rates.append(None)
+            continue
+        rate = anchored / rows
+        rates.append(rate)
+        best = max(best, rate)
+    if best < _ANCHOR_RATE_MIN:
+        return set()
+    return {
+        position
+        for position, rate in enumerate(rates)
+        if rate is not None and rate <= best - _ANCHOR_RATE_GAP
+    }
 
 
 def _items_row_count(file_name: str, pages: list[dict], annotation) -> int:
@@ -233,18 +287,23 @@ def _retry_pages_as_images(
     annotation,
     timings: dict[str, float] | None = None,
     page_confidences: list[float | None] | None = None,
+    suspect_positions: set[int] | None = None,
 ) -> bool:
     """Re-OCR poor pages as high-DPI images.
 
     A page is a retry candidate when the PDF pass read no item rows at all
-    (low-quality scans make mistral-ocr hallucinate junk rows) or when it
+    (low-quality scans make mistral-ocr hallucinate junk rows), when it
     read item rows but not a single quantity — the scan dropped a whole
     column group, e.g. the co-op orders' الكميات المطلوبة on every page but
-    the first. A clean 200-dpi render often reads better. A page's markdown
+    the first — or when it is flagged as a suspect read by
+    ``_suspect_page_positions`` (scanned-down pages read marginally: rows
+    come back but the barcode/item-code anchors are lost on most rows). A
+    clean 200-dpi render often reads better. A page's markdown
     is replaced only when the image pass scores strictly better on
-    (item rows, quantity rows) — equal rows with more quantity-bearing rows
-    also wins when the original carried no quantities — so this can only
-    improve things. Blank scan pages (ink under the threshold) are skipped.
+    (item rows, quantity rows, anchored rows) — equal rows with more
+    quantity-bearing rows also win when the original carried no quantities
+    — so this can only improve things. Blank scan pages (ink under the
+    threshold) are skipped.
 
     The per-page OCR API calls are independent, so they run in parallel
     (scanned multi-page orders otherwise pay one full API round trip per
@@ -276,8 +335,12 @@ def _retry_pages_as_images(
             original_score = _row_scores(file_name, [page], annotation)
         except Exception:
             continue
-        rows, qty_rows = original_score
-        if rows > 0 and qty_rows > 0:
+        rows, qty_rows, anchored_rows = original_score
+        if (
+            rows > 0
+            and qty_rows > 0
+            and position not in (suspect_positions or set())
+        ):
             continue  # healthy page — no retry needed
         png, ink = rendered[index]
         if ink < _BLANK_INK_FRACTION:
@@ -288,6 +351,16 @@ def _retry_pages_as_images(
 
     if not candidates:
         return finish_timing(0, False)
+
+    if suspect_positions:
+        flagged = sorted(index + 1 for position, index, _ in candidates if position in suspect_positions)
+        if flagged:
+            logger.warning(
+                "%s: page(s) %s read with most barcode/item-code anchors missing "
+                "(scanned-down or blurred page); retrying as high-DPI images",
+                file_name,
+                ", ".join(str(n) for n in flagged),
+            )
 
     # Phase 2: OCR all candidate pages in parallel.
     def ocr_page(data_uri: str) -> str | None:
@@ -329,7 +402,7 @@ def _retry_pages_as_images(
             continue
         retried += 1
         page = pages[position]
-        rows, qty_rows = page_scores[position]
+        rows, qty_rows, anchored_rows = page_scores[position]
         # Prefer a surgical merge: the PDF pass usually reads the Arabic
         # text, prices and totals cleanly and only loses a whole column
         # group (e.g. the co-op orders' الكميات المطلوبة), while the image
@@ -347,7 +420,9 @@ def _retry_pages_as_images(
             if merged is not None:
                 candidate = dict(page, markdown=merged)
                 try:
-                    m_rows, m_qty = _row_scores(file_name, [candidate], annotation)
+                    m_rows, m_qty, _m_anchored = _row_scores(
+                        file_name, [candidate], annotation
+                    )
                     if m_rows >= rows - 2 and m_qty > qty_rows:
                         page["markdown"] = merged
                         # The merged page mixes PDF-pass and image-pass
@@ -365,10 +440,19 @@ def _retry_pages_as_images(
         original = dict(page, markdown=markdown)
         try:
             image_score = _row_scores(file_name, [original], annotation)
-            img_rows, img_qty = image_score
-            orig_rows, orig_qty = rows, qty_rows
-            better = img_rows > orig_rows or (
-                img_qty > orig_qty and img_rows >= orig_rows - 2
+            img_rows, img_qty, img_anchored = image_score
+            orig_rows, orig_qty, orig_anchored = rows, qty_rows, anchored_rows
+            better = (
+                img_rows > orig_rows
+                or (img_qty > orig_qty and img_rows >= orig_rows - 2)
+                # Suspect reads lose the barcode/item-code anchors while
+                # keeping rows and quantities; accept the image pass when it
+                # recovers those anchors without losing either.
+                or (
+                    img_anchored > orig_anchored
+                    and img_rows >= orig_rows - 2
+                    and img_qty >= orig_qty
+                )
             )
         except Exception:
             better = False
@@ -520,15 +604,21 @@ def transcribe_document(
     profile_tokens = activate(annotation_customer or "")
     try:
         try:
-            if any(
-                rows == 0 or qty_rows == 0
-                for rows, qty_rows in (
-                    _row_scores(file_name, [page], annotation) for page in pages
-                )
+            page_scores = [
+                _row_scores(file_name, [page], annotation) for page in pages
+            ]
+            # Suspect reads: pages that produced rows and quantities but lost
+            # the barcode/item-code anchors the rest of the document carries
+            # (the scanned-down-page failure mode). They join the empty and
+            # qty-less pages as image-retry candidates.
+            suspect_positions = _suspect_page_positions(page_scores)
+            if suspect_positions or any(
+                rows == 0 or qty_rows == 0 for rows, qty_rows, _ in page_scores
             ):
                 _retry_pages_as_images(
                     client, content, pages, file_name, annotation, timings,
                     page_confidences,
+                    suspect_positions=suspect_positions,
                 )
         except Exception:
             pass
