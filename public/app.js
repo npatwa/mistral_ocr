@@ -7,6 +7,7 @@ const timingsEl = document.getElementById("timings");
 const downloadCsvHeaderFooter = document.getElementById("download-csv-header-footer");
 const layoutWarningsEl = document.getElementById("layout-warnings");
 const reviewFlagEl = document.getElementById("review-flag");
+const proformaFlagEl = document.getElementById("proforma-flag");
 const ocrConfidenceEl = document.getElementById("ocr-confidence");
 const result = document.getElementById("result");
 const transcriptionEl = document.getElementById("transcription");
@@ -437,6 +438,23 @@ function renderOcrConfidence(data) {
   ocrConfidenceEl.textContent = label;
 }
 
+// Proforma-order banner: pages headed طلب تزويد (supply request) are not
+// purchase orders; they are excluded from the CSVs and flagged here.
+function renderProformaFlag(data) {
+  if (!proformaFlagEl) return;
+  const pages = data.proforma_pages || [];
+  proformaFlagEl.hidden = pages.length === 0;
+  if (!pages.length) {
+    proformaFlagEl.textContent = "";
+    return;
+  }
+  proformaFlagEl.textContent =
+    "\u2139 Proforma order page(s) skipped: "
+    + pages.join(", ")
+    + " \u2014 headed \u0637\u0644\u0628 \u062A\u0632\u0648\u064A\u062F (supply request), not a purchase order. "
+    + "They are excluded from the CSVs. ";
+}
+
 function renderTimings(timings) {
   if (!timingsEl) return;
   if (!timings || typeof timings !== "object") {
@@ -593,6 +611,7 @@ transcribeForm.addEventListener("submit", async (event) => {
         reviewFlagEl.appendChild(reason);
       }
     }
+    renderProformaFlag(data);
     renderOcrConfidence(data);
     result.hidden = false;
     resetCsvViewer();

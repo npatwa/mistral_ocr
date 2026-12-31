@@ -335,6 +335,7 @@ async def transcribe(
         "customer_profile": customer_profile or "",
         "needs_review": bool(review_reason),
         "review_reason": review_reason,
+        "proforma_pages": transcription.proforma_pages,
         "ocr_confidence": transcription.ocr_confidence,
         "confidence_level": confidence_level,
         "page_start": history_start,
@@ -368,6 +369,7 @@ async def transcribe(
                 "customer_profile": customer_profile or "",
                 "needs_review": bool(review_reason),
                 "review_reason": review_reason,
+                "proforma_pages": transcription.proforma_pages,
                 "ocr_confidence": transcription.ocr_confidence,
                 "page_confidences": transcription.page_confidences,
                 "confidence_level": confidence_level,
@@ -619,6 +621,8 @@ def admin_documents():
                 else meta.get("ocr_confidence"),
                 "confidence_level": entry.get("confidence_level")
                 or meta.get("confidence_level", ""),
+                "proforma_pages": entry.get("proforma_pages")
+                or meta.get("proforma_pages", []),
                 "timings": entry.get("timings") or meta.get("timings") or {},
                 "ratings": {
                     "items": entry.get("rating_items")

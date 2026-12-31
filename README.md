@@ -78,6 +78,26 @@ server-side with Python's `csv` module (quoted commas, embedded newlines)
 and also refreshes the archived copy in the transcription store, exactly
 like the download endpoint.
 
+### Proforma pages (`طلب تزويد`)
+
+Some suppliers attach proforma pages to their purchase-order PDFs. A page
+headed **طلب تزويد** (supply request) is a proforma order, not a purchase
+order, so it is handled by a fixed rule:
+
+- The page's **header region** (top 12 lines) is checked against both the
+  OCR text and the PDF text layer (whitespace-normalized, so line breaks
+  and spacing variants still match).
+- Flagged pages are **excluded from the generated CSVs** — their rows never
+  reach `items.csv` — and the user sees a blue banner: *"Proforma order
+  page(s) skipped: 1, 3 — headed طلب تزويد (supply request), not a purchase
+  order. They are excluded from the CSVs."*
+- The page **stays in the raw transcript** so the flag can be verified
+  against the source, and the admin page badges such documents with the
+  skipped page numbers.
+- The rule is body-safe: a mention of طلب تزويد deeper in the page (e.g. a
+  reference to a proforma number in the order terms) does **not** trigger
+  it — only the header region counts.
+
 ### Poor-scan retry
 
 Low-quality scans occasionally make OCR return junk (or nothing) for the item
