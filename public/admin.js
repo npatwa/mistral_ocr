@@ -75,6 +75,11 @@ function customerCell(doc) {
         ? '<div class="sub">OCR watch list: ' + escapeHtml(doc.review_reason) + "</div>"
         : "")
     : "";
+  const proforma = (doc.proforma_pages || []).length
+    ? '<span class="badge info">proforma: '
+      + doc.proforma_pages.map((p) => "p" + p).join(", ")
+      + "</span>"
+    : "";
   const confidence = doc.confidence_level
     ? '<span class="badge '
       + (doc.confidence_level === "high"
@@ -88,7 +93,7 @@ function customerCell(doc) {
         : escapeHtml(doc.confidence_level))
       + "</span>"
     : "";
-  return escapeHtml(name || "(unknown)") + badge + review + confidence + profile;
+  return escapeHtml(name || "(unknown)") + badge + review + proforma + confidence + profile;
 }
 
 function downloadsCell(doc) {

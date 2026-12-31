@@ -96,6 +96,12 @@ class Transcription(BaseModel):
     # be reviewed by a human before it is trusted.
     needs_review: bool = False
     review_reason: str = ""
+    # 1-based page numbers whose header contains طلب تزويد (supply request):
+    # proforma orders, not purchase orders. These pages are excluded from
+    # the generated CSVs and flagged in the UI; they remain in the raw
+    # transcript so the flag can be verified against the source. Empty
+    # when no page carries the marker.
+    proforma_pages: list[int] = []
     # Aggregated OCR confidence (0..1) for the whole document, from the
     # OCR API's per-page confidence_scores (OCR 4.x models only). None
     # when confidence was unavailable - the UI hides the indicator rather

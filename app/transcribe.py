@@ -20,6 +20,7 @@ from .csv_convert import (
     transcription_to_csv,
 )
 from . import confidence
+from . import proforma
 from .customer_profile import activate, deactivate
 from .models import DocumentAnnotation, Transcription, TranscriptionPage
 
@@ -538,6 +539,14 @@ def transcribe_document(
     finally:
         deactivate(profile_tokens)
 
+    # Proforma rule: pages headed طلب تزويد are supply requests, not
+    # purchase orders. Flag them here; the CSV conversion excludes their
+    # rows and the UI tells the user. The page stays in the raw transcript
+    # so the flag can be verified against the source.
+    text_layer = _pdf_text_layer(content)
+    proforma_pages = proforma.find_proforma_pages(pages, text_layer)
+    proforma.log_proforma_skip(file_name, proforma_pages)
+
     return Transcription(
         id=uploaded.id,
         file_name=file_name,
@@ -545,7 +554,7 @@ def transcribe_document(
         pages=pages,
         annotation=annotation,
         created_at=datetime.now(timezone.utc).isoformat(),
-        text_layer=_pdf_text_layer(content),
+        text_layer=text_layer,
         ocr_confidence=confidence.aggregate_confidences(
             [
                 (score, len((pages[i].get("markdown") or "")))
@@ -554,4 +563,5 @@ def transcribe_document(
             ]
         ),
         page_confidences=page_confidences,
+        proforma_pages=proforma_pages,
     )

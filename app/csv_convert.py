@@ -329,7 +329,14 @@ def _map_column_name(name: str) -> str:
 
 
 def _matching_uom(transcription: Transcription) -> str | None:
-    text = "\n".join(page.markdown for page in transcription.pages).lower()
+    # Proforma pages are excluded from the CSVs, so their text must not
+    # influence the per-store UOM rule either.
+    proforma_pages = set(transcription.proforma_pages or [])
+    text = "\n".join(
+        page.markdown
+        for page in transcription.pages
+        if page.index + 1 not in proforma_pages
+    ).lower()
     for marker, uom in STORE_UOM_RULES.items():
         if marker in text:
             return uom
@@ -1274,11 +1281,16 @@ def _build_items_csv(
 ) -> str:
     """Items-CSV conversion body (runs under the customer profile context)."""
     rows: list[dict[str, str]] = []
+    # Proforma rule: pages headed طلب تزويد are supply requests, not
+    # purchase orders — their rows must never reach the items CSV.
+    proforma_pages = set(transcription.proforma_pages or [])
     # Pages often continue the item table without repeating its header row;
     # carry the last multi-row header across pages so those rows stay keyed.
     header_carry: dict = {}
     page_tables: list[tuple[int, list[dict[str, str]]]] = []
     for page in transcription.pages:
+        if page.index + 1 in proforma_pages:
+            continue
         page_tables.append(
             (page.index + 1, _markdown_table_rows(page.markdown, header_carry) or [])
         )

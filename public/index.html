@@ -112,6 +112,17 @@
         font-weight: 600;
       }
       #review-flag .review-reason { font-weight: 400; }
+      #proforma-flag {
+        margin-top: 8px;
+        padding: 10px 12px;
+        border: 1px solid #3b82f6;
+        border-left: 4px solid #2563eb;
+        background: #eff6ff;
+        color: #1e40af;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+      }
       #ocr-confidence {
         margin-top: 8px;
         padding: 8px 12px;
@@ -388,6 +399,7 @@
         <div id="timings" hidden></div>
         <div id="layout-warnings" hidden></div>
         <div id="review-flag" hidden></div>
+        <div id="proforma-flag" hidden></div>
         <div id="ocr-confidence" hidden></div>
         <div id="result" hidden>
           <!-- Generated CSVs first: the ultimate check of a transcription,
@@ -458,6 +470,6 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-    <script type="module" src="/app.js?v=7"></script>
+    <script type="module" src="/app.js?v=8"></script>
   </body>
 </html>
